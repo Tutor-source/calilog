@@ -354,6 +354,10 @@ async function main() {
         if (x && x.getAttribute('data-ready') === '1') setTimeout(() => x.click(), 50);
         return out;`],
       ['wait', 3500], ['eval', snapshot('after-settings-switch')],
+      // The browser itself still keeps the start page of copy A from the very first visit (ten-minute rule). With
+      // the stored files cleared, the worker must ask the server, not use that old page with newer scripts.
+      ['eval', `for (const n of await caches.keys()) if (n !== 'other-app-x') await caches.delete(n); return { step: 'cleared-after-updates' };`],
+      ['goto', base], ['eval', ready('after-clearing-late')],
     ]);
     reset('real');
     r = b.results;
@@ -369,6 +373,8 @@ async function main() {
     check('6 the switch leaves another app\'s stored files and the stored fonts alone', !!after && after.foreign === true && after.fonts >= 1, after && { foreign: after.foreign, fonts: after.fonts });
     const sr = r['settings-ready'], after2 = r['after-settings-switch'];
     check('6 the next update can be applied from Settings, which shows the version in use', !!sr && sr.version === 'Version ' + sites.B.id.slice(0, 8) && /Reload to update/.test(sr.button || '') && pure(after2, 'C') && after2.caches.join() === 'calilog-' + sites.C.id && after2.whole, [sr, brief(after2)]);
+    const late = r['after-clearing-late'];
+    check('6 with the stored files cleared after two updates, the app loads pure C, not the old start page the browser kept', pure(late, 'C') && late.whole && late.stored === appFiles, brief(late) || b.tail);
 
     /* ============================== 7: two releases in quick succession ============================== */
     reset('A');
