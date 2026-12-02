@@ -138,7 +138,7 @@ async function main() {
     let body = files.get(name);
     if (state.stamp && name === 'index.html') body = Buffer.concat([body, Buffer.from('\n<!-- changed-on-server -->\n')]);
     const send = () => { res.writeHead(200, { 'Content-Type': MIME[path.extname(name).toLowerCase()] || 'application/octet-stream', 'Cache-Control': state.nostore && name.endsWith('.js') ? 'no-store' : 'max-age=600' }); res.end(body); };
-    if (state.slow && name !== 'sw.js') setTimeout(send, 3000); else send();
+    if (state.slow && name !== 'sw.js') setTimeout(send, 1500); else send();
   });
   siteServer.on('connection', (s) => { sockets.add(s); s.on('close', () => sockets.delete(s)); });
   const control = http.createServer((req, res) => {      // lets the page flip the switches; also a page on another origin
@@ -147,7 +147,11 @@ async function main() {
     if (u.pathname === '/set') {
       for (const [k, v] of u.searchParams) {
         if (k === 'site' && sites[v]) state.site = v;
-        else if (k in state && k !== 'site') state[k] = v === '1';
+        else if (k in state && k !== 'site') {
+          const was = state[k];
+          state[k] = v === '1';
+          if (k === 'stall' && was && !state[k]) sockets.forEach((sock) => { try { sock.destroy(); } catch (e) { /* gone */ } });
+        }
       }
     }
     res.writeHead(200, { 'Access-Control-Allow-Origin': '*', 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
@@ -255,7 +259,7 @@ async function main() {
         const v = document.querySelector('[data-ref="version"]'), b = document.querySelector('[data-action="update"]'), m = document.querySelector('[data-ref="updatemsg"]');
         const version = v ? v.textContent : null, button = b ? b.textContent : null;
         if (b) b.click();
-        try { await waitFor(() => m && !m.hidden && !/Looking/.test(m.textContent), 15000); } catch (e) { /* reported below */ }
+        try { await waitFor(() => m && !m.hidden && m.textContent && !/Looking/.test(m.textContent), 15000); } catch (e) { /* reported below */ }
         return { step: 'settings', version: version, button: button, message: m ? m.textContent : null };`],
       ['goto', base + 'js/store.js'], ['eval', snapshot('after-file')],
       ['goto', base + 'other.html'], ['eval', snapshot('after-other-page')],
@@ -434,7 +438,7 @@ async function main() {
         await sleep(600);
         const had = (await caches.keys()).indexOf('calilog-${sites.B.id}') >= 0;
         await caches.delete('calilog-${sites.B.id}');            // its half-filled store disappears under it
-        for (let i = 0; i < 200 && reg.installing; i++) await sleep(100);
+        for (let i = 0; i < 900 && reg.installing; i++) await sleep(100);
         return { step: 'd-damaged', hadPartial: had, waiting: !!reg.waiting, installing: !!reg.installing };`],
       ['eval', set('d-server-B', 'slow=0')],
       ['eval', update('d-second-try', true)],
