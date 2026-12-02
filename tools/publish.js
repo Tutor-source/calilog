@@ -127,8 +127,38 @@ function stampSite(files, swTemplate) {
   // Read it back the way the worker's users do, and make sure it is still a script.
   const back = readBuild(sw);
   if (!back || back.id !== id || JSON.stringify(back.files) !== JSON.stringify(hashes)) stop('the finished sw.js does not carry the list of files; nothing was built.');
-  try { new vm.Script(sw, { filename: 'sw.js' }); } catch (e) { stop('the finished sw.js is not valid JavaScript (' + e.message + '); nothing was built.'); }
+  tryWorker(sw, id);
   return { id: id, sw: Buffer.from(sw, 'utf8') };
+}
+
+/**
+ * Loads the finished sw.js once with stand-ins for the browser, the way a browser would: it must not fail while
+ * loading, must listen for install, activate, fetch and message, and must answer the version question with this id.
+ * A worker that cannot even start would leave every device on its old version for ever, so nothing is built then.
+ */
+function tryWorker(sw, id) {
+  const handlers = {};
+  const never = () => new Promise(() => {});
+  const sandbox = {
+    self: {
+      addEventListener: (type, fn) => { handlers[type] = fn; },
+      registration: { scope: 'https://example.invalid/calilog/', installing: null, waiting: null },
+      location: { href: 'https://example.invalid/calilog/sw.js', origin: 'https://example.invalid' },
+      skipWaiting: never, clients: { claim: never },
+    },
+    caches: { open: never, keys: never, has: never, delete: never, match: never },
+    crypto: { subtle: { digest: never } },
+    fetch: never, Request: function () {}, Response: function () {}, URL: URL,
+    setTimeout: () => 0, clearTimeout: () => {}, console: { log() {}, warn() {}, error() {} },
+  };
+  try { vm.runInNewContext(sw, sandbox, { filename: 'sw.js', timeout: 2000 }); }
+  catch (e) { stop('the finished sw.js fails as soon as it is loaded (' + e.message + '); nothing was built.'); }
+  const silent = ['install', 'activate', 'fetch', 'message'].filter((type) => typeof handlers[type] !== 'function');
+  if (silent.length) stop('the finished sw.js does not listen for: ' + silent.join(', ') + '; nothing was built.');
+  let answer = null;
+  try { handlers.message({ data: { type: 'calilog-version' }, ports: [{ postMessage: (m) => { answer = m; } }] }); }
+  catch (e) { stop('the finished sw.js fails when asked for its version (' + e.message + '); nothing was built.'); }
+  if (!answer || answer.id !== id) stop('the finished sw.js does not know its own version (it answered ' + JSON.stringify(answer) + ', expected "' + id + '"); nothing was built.');
 }
 
 /** The whole site at a commit: { id, files: Map path -> Buffer } with the finished sw.js (and without .nojekyll). */

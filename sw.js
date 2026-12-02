@@ -100,9 +100,19 @@
     return building;
   }
 
-  function offlinePage() {
-    return new Response('<h1>CaliLog is offline</h1><p>Open it once while online so it can work offline.</p>',
+  /* A plain page for when the app itself cannot be shown. It tries again by itself, and has a link to try at once. */
+  function plainPage(title, text) {
+    return new Response('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">' +
+      '<meta http-equiv="refresh" content="12"><title>' + title + '</title>' +
+      '<body style="font-family:system-ui,sans-serif;background:#06070d;color:#e8eaf6;padding:32px 24px;line-height:1.5">' +
+      '<h1 style="font-size:22px">' + title + '</h1><p>' + text + '</p><p><a href="" style="color:#c8ff47">Try again</a></p>',
       { status: 503, headers: { 'Content-Type': 'text/html; charset=utf-8' } });
+  }
+  function offlinePage() {
+    return plainPage('CaliLog is offline', 'There is no connection, and the app is not stored on this device at the moment. It opens by itself when the connection is back.');
+  }
+  function slowPage() {
+    return plainPage('CaliLog is still loading', 'The connection is very slow. This page tries again by itself every few seconds.');
   }
 
   /* The server's present copy of one app file. 'no-cache' makes the browser ask the server instead of using a copy
@@ -110,7 +120,7 @@
      is being opened does not wait for ever. */
   function fromServer(ev, path) {
     const answer = fetch(urlOf(path), { cache: 'no-cache' });
-    return ev.request.mode === 'navigate' ? Promise.race([answer, later(8000).then(offlinePage)]) : answer;
+    return ev.request.mode === 'navigate' ? Promise.race([answer, later(8000).then(slowPage)]) : answer;
   }
 
   /* One file of the app: from this version's cache when the cache is complete; otherwise from the server while the
@@ -171,7 +181,9 @@
         const copy = res.clone();
         return cache.put(req, copy).then(() => trim(cache)).then(() => res, () => res);
       });
-      ev.waitUntil(fresh.catch(() => null));
+      // Keep the worker busy for a few seconds at most: a font host that answers late must not delay a new version
+      // of the app from taking over.
+      ev.waitUntil(Promise.race([fresh.catch(() => null), later(3000)]));
       if (hit) return hit;
       // Nothing stored yet: a network that never answers must not hold up the whole page.
       return Promise.race([fresh, later(4000).then(() => new Response('', { status: 504, statusText: 'Fonts not reachable' }))]);

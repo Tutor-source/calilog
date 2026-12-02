@@ -2,10 +2,10 @@
 /*
  * tools/test-site.js  -  tests the site exactly as it will be published, and how devices move between versions.
  *
- * Run:  node tools/test-site.js      (needs Microsoft Edge or Google Chrome, like tools/browser.js; about 4 minutes)
+ * Run:  node tools/test-site.js      (needs Microsoft Edge or Google Chrome, like tools/browser.js; about 5 minutes)
  *
  * Builds the public site from the last commit the way tools/publish.js does, serves it from memory under /calilog/
- * with GitHub Pages' caching header, and drives a real browser through it in five separate visits (each visit is a
+ * with GitHub Pages' caching header, and drives a real browser through it in seven separate visits (each visit is a
  * fresh browser profile, so a failure in one does not spoil the others):
  *
  *   1-5  the site as published: it starts under the sub-folder with every file stored and checked; the stored copy
@@ -15,8 +15,10 @@
  *        half-way to B is refused as a whole; a complete B is downloaded and waits while the app stays pure A;
  *        the notice appears and comes back; Reload gives pure B; other apps' stored files and the fonts survive;
  *        the next update is applied from Settings
- *   7    two releases in quick succession: B takes over while C is still downloading, and C must still arrive whole
- *   8    trouble: offline start, stored files cleared (online and offline), a server that never answers
+ *   7    two releases in quick succession: B takes over while C is still downloading, and C must still arrive whole;
+ *        a download whose stored files vanish half-way does not count as finished
+ *   8    trouble: offline start, leftovers, stored files cleared (online and offline), a server that never answers
+ *        (with and without a stored copy), an older start page kept by the browser itself
  *   9    the upgrade from the first published version, which devices already have
  *
  * Uncommitted changes are NOT tested (the site is built from the last commit); a note is printed when there are any.
@@ -121,8 +123,8 @@ async function main() {
   // ---- serve like GitHub Pages: a sub-folder, a ten-minute caching header, an html page for unknown paths.
   // Switches: "offline" drops every connection, "portal" answers everything with a foreign page, "stall" accepts
   // connections and never answers, "slow" answers every file but sw.js late, "stamp" adds a marker to the start page
-  // only (a changed file without a new version).
-  const state = { site: 'realPlus', offline: false, portal: false, stall: false, slow: false, stamp: false };
+  // only (a changed file without a new version), "nostore" tells the browser not to keep scripts in its own cache.
+  const state = { site: 'realPlus', offline: false, portal: false, stall: false, slow: false, stamp: false, nostore: false };
   const sockets = new Set();
   const siteServer = http.createServer((req, res) => {
     if (state.offline) { req.socket.destroy(); return; }
@@ -135,7 +137,7 @@ async function main() {
     if (name === null || !files.has(name)) { res.writeHead(404, { 'Content-Type': 'text/html; charset=utf-8' }); res.end('<h1>404</h1>'); return; }
     let body = files.get(name);
     if (state.stamp && name === 'index.html') body = Buffer.concat([body, Buffer.from('\n<!-- changed-on-server -->\n')]);
-    const send = () => { res.writeHead(200, { 'Content-Type': MIME[path.extname(name).toLowerCase()] || 'application/octet-stream', 'Cache-Control': 'max-age=600' }); res.end(body); };
+    const send = () => { res.writeHead(200, { 'Content-Type': MIME[path.extname(name).toLowerCase()] || 'application/octet-stream', 'Cache-Control': state.nostore && name.endsWith('.js') ? 'no-store' : 'max-age=600' }); res.end(body); };
     if (state.slow && name !== 'sw.js') setTimeout(send, 3000); else send();
   });
   siteServer.on('connection', (s) => { sockets.add(s); s.on('close', () => sockets.delete(s)); });
@@ -154,7 +156,7 @@ async function main() {
   const sitePort = await listen(siteServer), controlPort = await listen(control);
   const base = 'http://127.0.0.1:' + sitePort + '/calilog/';
   const ctl = 'http://127.0.0.1:' + controlPort;
-  const reset = (site) => { state.site = site; state.offline = state.portal = state.stall = state.slow = state.stamp = false; sockets.forEach((s) => { try { s.destroy(); } catch (e) { /* gone */ } }); };
+  const reset = (site) => { state.site = site; state.offline = state.portal = state.stall = state.slow = state.stamp = state.nostore = false; sockets.forEach((s) => { try { s.destroy(); } catch (e) { /* gone */ } }); };
   let visits = 0;
   const fresh = () => base + '?visit=' + (++visits);      // the start page under an address the browser has not kept
 
@@ -192,11 +194,12 @@ async function main() {
     const all = await caches.keys();
     const names = all.filter(n => n.indexOf('calilog-') === 0 && n !== 'calilog-fonts');
     let stored = 0, whole = false, storedIndex = '';
+    const complete = [];
     for (const n of names) {
       const c = await caches.open(n);
       const keys = (await c.keys()).map(r => r.url);
       stored += keys.filter(u => u.indexOf('__calilog-complete__') < 0).length;
-      whole = whole || keys.some(u => u.indexOf('__calilog-complete__') >= 0);
+      if (keys.some(u => u.indexOf('__calilog-complete__') >= 0)) { whole = true; complete.push(n); }
       const hit = await c.match('${base}index.html');
       if (hit) storedIndex = await hit.text();
     }
@@ -208,8 +211,10 @@ async function main() {
       versions: Array.from(new Set(parts.map(p => p.split(':')[0]))).sort().join(''), scripts: parts.length,
       page: comments(document).filter(t => t.indexOf('site ') === 0).map(t => t.slice(5)).join(''),
       pageChanged: comments(document).indexOf('changed-on-server') >= 0,
-      caches: names, stored: stored, whole: whole,
+      caches: names, stored: stored, whole: whole, complete: complete,
       fonts: all.indexOf('calilog-fonts') >= 0 ? (await (await caches.open('calilog-fonts')).keys()).length : -1,
+      fontKept: all.indexOf('calilog-fonts') >= 0 && !!(await (await caches.open('calilog-fonts')).match('https://fonts.gstatic.com/s/test/font-kept.woff2')),
+      legacyFontKept: all.indexOf('calilog-fonts') >= 0 && !!(await (await caches.open('calilog-fonts')).match('https://fonts.gstatic.com/s/test/legacy-font.woff2')),
       foreign: all.indexOf('other-app-x') >= 0, legacy: all.indexOf('calilog-v2') >= 0,
       storedIsApp: storedIndex.indexOf('<div id="app"') >= 0 && storedIndex.indexOf('<title>CaliLog</title>') >= 0, storedChanged: storedIndex.indexOf('changed-on-server') >= 0,
       toast: toast ? toast.innerText.replace(/\\s+/g, ' ').trim() : null };`;
@@ -305,20 +310,20 @@ async function main() {
     const ex = r.extras;
     check('4 developer pages, tools, tests, README and settings are not on the site', !!ex && Object.values(ex.status).every((code) => code === 404), ex ? ex.status : a.tail);
 
-    const live = await node(['tools/check-live.js', base, '--from-head']);
+    const live = await node(['tools/check-live.js', base, '--from-head'], { timeout: 240000 });
     check('5 check-live.js: the served site is exactly the files of the last commit', live.status === 0, String(live.stdout || '').trim().split(/\r?\n/).slice(-4));
     sites.leak = { id: real.id, files: new Map([...real.files, ['tools/ui-kit.html', Buffer.from('<!doctype html><title>leak</title>')]]) };
     state.site = 'leak';
-    const leak = await node(['tools/check-live.js', base, '--from-head']);
-    check('5 check-live.js notices a developer page that slipped onto the site', leak.status === 1 && /ON THE SITE\s+tools\/ui-kit\.html/.test(leak.stdout || ''), String(leak.stdout || '').trim().split(/\r?\n/).slice(-3));
+    const leak = await node(['tools/check-live.js', base, '--from-head'], { timeout: 240000 });
+    check('5 check-live.js notices a developer page that slipped onto the site', leak.status !== 0 && /ON THE SITE\s+tools\/ui-kit\.html/.test(leak.stdout || ''), String(leak.stdout || '').trim().split(/\r?\n/).slice(-3));
     sites.drift = { id: real.id, files: new Map([...real.files, ['js/boot.js', Buffer.concat([real.files.get('js/boot.js'), Buffer.from('\n// changed after publishing\n')])]]) };
     state.site = 'drift';
-    const drift = await node(['tools/check-live.js', base, '--from-head']);
-    check('5 check-live.js notices a site file that differs, and that devices could not update to it', drift.status === 1 && /DIFFERENT\s+js\/boot\.js/.test(drift.stdout || '') && /WRONG VERSION\s+js\/boot\.js/.test(drift.stdout || ''), String(drift.stdout || '').trim().split(/\r?\n/).slice(-4));
+    const drift = await node(['tools/check-live.js', base, '--from-head'], { timeout: 240000 });
+    check('5 check-live.js notices a site file that differs, and that devices could not update to it', drift.status !== 0 && /DIFFERENT\s+js\/boot\.js/.test(drift.stdout || '') && /WRONG VERSION\s+js\/boot\.js/.test(drift.stdout || ''), String(drift.stdout || '').trim().split(/\r?\n/).slice(-4));
     sites.unfilled = { id: real.id, files: new Map([...real.files, ['sw.js', Buffer.from(swTemplate, 'utf8')]]) };
     state.site = 'unfilled';
-    const unfilled = await node(['tools/check-live.js', base, '--from-head']);
-    check('5 check-live.js notices an sw.js that was not built by the publish script', unfilled.status === 1 && /NO VERSION/.test(unfilled.stdout || ''), String(unfilled.stdout || '').trim().split(/\r?\n/).slice(-3));
+    const unfilled = await node(['tools/check-live.js', base, '--from-head'], { timeout: 240000 });
+    check('5 check-live.js notices an sw.js that was not built by the publish script', unfilled.status !== 0 && /NO VERSION/.test(unfilled.stdout || ''), String(unfilled.stdout || '').trim().split(/\r?\n/).slice(-3));
 
     /* ============================== 6: an update, A -> B -> C ============================== */
     reset('A');
@@ -332,8 +337,11 @@ async function main() {
       ['eval', set('server-half-way', 'site=Bhalf')],
       ['eval', update('half-way-update', false)],
       ['goto', fresh()], ['eval', snapshot('during-half-way')],
+      ['eval', `CaliApp.toast('Set deleted', { ms: 12000, action: { label: 'Undo', onTap() {} } }); return { step: 'undo-up' };`],
       ['eval', set('server-on-B', 'site=B')],
       ['eval', update('update-found', true)],
+      ['wait', 17000],                                                           // the Undo notice goes after 12 s; the update notice tries every 8 s
+      ['eval', `const n = document.querySelector('.toast'); return { step: 'notice-after-undo', toast: n ? n.innerText.replace(/\\s+/g, ' ').trim() : null };`],
       ['eval', `
         const t = document.querySelector('.toast'); if (t) t.remove();           // as if the notice had timed out
         const gone = !document.querySelector('.toast');
@@ -365,12 +373,16 @@ async function main() {
     const half = r['half-way-update'], during = r['during-half-way'];
     check('6 a server half-way through an update is refused as a whole: nothing waits, the app stays pure A', !!half && half.waiting === false && pure(during, 'A') && during.caches.indexOf('calilog-' + sites.A.id) >= 0, [brief(half), brief(during)]);
     const found = r['update-found'], before = r['before-switch'], after = r['after-switch'];
-    check('6 a complete new version is downloaded and then waits; the open app is told, and stays pure A', !!found && found.waiting === true && /new version/i.test(found.toast || '') && found.versions === 'A', brief(found));
+    check('6 a complete new version is downloaded and then waits, and the app stays pure A; an Undo notice on screen is not replaced', !!found && found.waiting === true && found.versions === 'A' && /Set deleted/.test(found.toast || ''), brief(found));
+    const nau = r['notice-after-undo'];
+    check('6 once the Undo notice is gone, the app says a new version is ready', !!nau && /new version/i.test(nau.toast || ''), nau || b.order);
     const nr = r['notice-returns'];
     check('6 the notice comes back when the app is shown again', !!nr && nr.gone === true && /new version/i.test(nr.back || ''), nr || b.order);
-    check('6 opening the app again before switching still runs pure A, and offers Reload', pure(before, 'A') && before.waiting === true && /new version/i.test(before.toast || '') && !!r['press-reload'] && r['press-reload'].found === true, [brief(before), r['press-reload']]);
+    check('6 opening the app again before switching still runs pure A, offers Reload, and leaves the waiting version\'s stored copy whole',
+      pure(before, 'A') && before.waiting === true && /new version/i.test(before.toast || '') && !!r['press-reload'] && r['press-reload'].found === true &&
+      before.complete.slice().sort().join() === ['calilog-' + sites.A.id, 'calilog-' + sites.B.id].sort().join(), [brief(before), before && before.complete, r['press-reload']]);
     check('6 after pressing Reload the app runs pure B and only B is stored', pure(after, 'B') && after.waiting === false && after.caches.join() === 'calilog-' + sites.B.id && after.whole && after.stored === appFiles, brief(after));
-    check('6 the switch leaves another app\'s stored files and the stored fonts alone', !!after && after.foreign === true && after.fonts >= 1, after && { foreign: after.foreign, fonts: after.fonts });
+    check('6 the switch leaves another app\'s stored files and the stored fonts alone', !!after && after.foreign === true && after.fontKept === true, after && { foreign: after.foreign, fontKept: after.fontKept });
     const sr = r['settings-ready'], after2 = r['after-settings-switch'];
     check('6 the next update can be applied from Settings, which shows the version in use', !!sr && sr.version === 'Version ' + sites.B.id.slice(0, 8) && /Reload to update/.test(sr.button || '') && pure(after2, 'C') && after2.caches.join() === 'calilog-' + sites.C.id && after2.whole, [sr, brief(after2)]);
     const late = r['after-clearing-late'];
@@ -381,7 +393,11 @@ async function main() {
     const q = await visit([
       ['eval', ready('q-start')],
       ['eval', set('q-server-B', 'site=B')],
-      ['eval', update('q-B-waiting', true)],
+      // Nothing asks for the update here: opening the app must be enough for the browser to find it.
+      ['goto', fresh()], ['eval', `
+        const reg = await navigator.serviceWorker.getRegistration();
+        for (let i = 0; i < 400 && !reg.waiting; i++) await sleep(100);
+        return await (async () => { ${snapshot('q-B-waiting')} })();`],
       ['eval', set('q-server-C-slow', 'site=C&slow=1')],
       ['eval', `
         const reg = await navigator.serviceWorker.getRegistration();
@@ -404,14 +420,37 @@ async function main() {
     reset('real');
     r = q.results;
     const es = r['q-early-switch'], onB = r['q-on-B'], cw = r['q-C-waiting'], ro = r['q-reopened-offline'];
-    check('7 B waits, C starts downloading, B is told to take over meanwhile', !!r['q-B-waiting'] && r['q-B-waiting'].waiting === true && !!es && es.installing === true && es.waiting === true, [brief(r['q-B-waiting']), es]);
+    check('7 B is found just by opening the app and waits; C starts downloading; B is told to take over meanwhile', !!r['q-B-waiting'] && r['q-B-waiting'].waiting === true && !!es && es.installing === true && es.waiting === true, [brief(r['q-B-waiting']), es]);
     check('7 the app then runs pure B while C finishes downloading and waits', pure(onB, 'B') && !!cw && cw.waiting === true && cw.versions === 'B', [brief(onB), brief(cw)]);
     check('7 reopened OFFLINE, the app runs pure C from a complete stored copy (C was not damaged by B taking over)', pure(ro, 'C') && ro.whole && ro.stored === appFiles && ro.caches.join() === 'calilog-' + sites.C.id, brief(ro) || q.tail);
+
+    reset('A');
+    const d = await visit([
+      ['eval', ready('d-start')],
+      ['eval', set('d-server-B-slow', 'site=B&slow=1')],
+      ['eval', `
+        const reg = await navigator.serviceWorker.getRegistration();
+        await reg.update();                                   // B starts downloading, slowly
+        await sleep(600);
+        const had = (await caches.keys()).indexOf('calilog-${sites.B.id}') >= 0;
+        await caches.delete('calilog-${sites.B.id}');            // its half-filled store disappears under it
+        for (let i = 0; i < 200 && reg.installing; i++) await sleep(100);
+        return { step: 'd-damaged', hadPartial: had, waiting: !!reg.waiting, installing: !!reg.installing };`],
+      ['eval', set('d-server-B', 'slow=0')],
+      ['eval', update('d-second-try', true)],
+    ]);
+    reset('real');
+    r = d.results;
+    const dm = r['d-damaged'], d2 = r['d-second-try'];
+    check('7 a download whose stored files vanish half-way does not count as finished', !!dm && dm.hadPartial === true && dm.waiting === false && dm.installing === false, dm || d.tail);
+    check('7 and it succeeds on the next try, with a complete stored copy', !!d2 && d2.waiting === true && d2.versions === 'A' && d2.complete.indexOf('calilog-' + sites.B.id) >= 0, [brief(d2), d2 && d2.complete] || d.tail);
 
     /* ============================== 8: trouble ============================== */
     reset('B');
     const t8 = await visit([
       ['eval', ready('t-start')],
+      ['eval', `await (await caches.open('calilog-0000leftover')).put('${base}old-file', new Response('x')); return { step: 't-leftover', names: await caches.keys() };`],
+      ['goto', base], ['wait', 800], ['eval', snapshot('t-tidied')],
       ['eval', set('t-offline', 'offline=1')],
       ['goto', base], ['eval', snapshot('t-offline-start')],
       ['eval', set('t-online', 'offline=0')],
@@ -427,12 +466,19 @@ async function main() {
       ['goto', base], ['eval', snapshot('t-no-copy-offline')],
       ['eval', set('t-online-2', 'offline=0')],
       ['goto', base], ['eval', ready('t-recovered')],
+      ['eval', `for (const n of await caches.keys()) await caches.delete(n); return { step: 't-cleared-for-silence' };`],
+      ['eval', set('t-stall-empty', 'stall=1')],
+      ['goto', base], ['eval', `return { step: 't-silent-nothing-stored', title: document.title, text: document.body.innerText.replace(/\\s+/g, ' ').slice(0, 90), app: typeof CaliApp === 'object' };`],
+      ['eval', set('t-stall-off', 'stall=0')],
+      ['goto', base], ['eval', ready('t-recovered-2')],
       ['eval', set('t-stall', 'stall=1')],
       ['goto', base], ['eval', snapshot('t-server-silent')],
       ['eval', `return { step: 't-done' };`],
     ]);
     reset('real');
     r = t8.results;
+    const tidied = r['t-tidied'];
+    check('8 files left behind by an older version are removed the next time the app is opened', !!r['t-leftover'] && r['t-leftover'].names.indexOf('calilog-0000leftover') >= 0 && pure(tidied, 'B') && tidied.caches.join() === 'calilog-' + sites.B.id, [r['t-leftover'], brief(tidied)]);
     check('8 the app starts offline', pure(r['t-offline-start'], 'B'), brief(r['t-offline-start']) || t8.tail);
     const cleared = r['t-after-clearing'];
     check('8 after the stored files are cleared, the app loads pure B from the server and stores a complete copy again', !!r['t-cleared'] && r['t-cleared'].left === 0 && pure(cleared, 'B') && cleared.whole && cleared.stored === appFiles, [r['t-cleared'], brief(cleared)]);
@@ -440,7 +486,21 @@ async function main() {
     const none = r['t-no-copy-offline'];
     check('8 with no stored copy and no connection, a plain "offline" page is shown instead of a broken app', !!none && none.offlinePage === true && none.app === false, brief(none) || t8.tail);
     check('8 and the app comes back, complete, at the next start with a connection', pure(r['t-recovered'], 'B') && r['t-recovered'].whole, brief(r['t-recovered']) || t8.tail);
+    const sn = r['t-silent-nothing-stored'];
+    check('8 with nothing stored and a server that never answers, a "still loading" page appears instead of an endless wait', !!sn && sn.title === 'CaliLog is still loading' && sn.app === false, sn || t8.tail);
+    check('8 and the app is back, complete, once the server answers again', pure(r['t-recovered-2'], 'B') && r['t-recovered-2'].whole, brief(r['t-recovered-2']) || t8.tail);
     check('8 a server that accepts connections but never answers does not stop the app from starting', pure(r['t-server-silent'], 'B') && !!r['t-done'], brief(r['t-server-silent']) || t8.tail);
+
+    reset('B'); state.nostore = true;
+    const m = await visit([
+      ['eval', ready('m-start')],
+      ['eval', set('m-server-C', 'site=C')],
+      ['eval', `for (const n of await caches.keys()) await caches.delete(n); return { step: 'm-cleared' };`],
+      ['goto', base], ['eval', snapshot('m-after')],
+    ]);
+    reset('real');
+    r = m.results;
+    check('8 when the browser itself kept an older start page but not the scripts, a start without the stored copy is still one version', pure(r['m-start'], 'B') && pure(r['m-after'], 'C'), [brief(r['m-start']), brief(r['m-after'])] || m.tail);
 
     /* ============================== 9: upgrade from the first published version ============================== */
     if (!sites.first) check('9 the first published version (' + FIRST_PUBLISHED.slice(0, 7) + ') is in this repository, so the upgrade can be tested', false, 'git cannot find that commit; fetch the gh-pages branch');
@@ -452,6 +512,7 @@ async function main() {
           for (let i = 0; i < 100 && !navigator.serviceWorker.controller; i++) await sleep(100);
           let n = 0;
           for (let i = 0; i < 100; i++) { n = (await caches.keys()).indexOf('calilog-v2') >= 0 ? (await (await caches.open('calilog-v2')).keys()).length : 0; if (n >= 31) break; await sleep(100); }
+          await (await caches.open('calilog-v2')).put('https://fonts.gstatic.com/s/test/legacy-font.woff2', new Response('f'));
           const fonts = (await (await caches.open('calilog-v2')).keys()).filter(q => q.url.indexOf('https://fonts.') === 0).length;
           return { step: 'old-installed', controlled: !!navigator.serviceWorker.controller, oldStored: n, oldFonts: fonts, app: typeof CaliApp === 'object' };`],
         ['eval', set('server-new', 'site=A')],
@@ -473,7 +534,7 @@ async function main() {
       const old = r['old-installed'], fl = r['first-load-after-release'], nv = r['next-visit'];
       check('9 a device on the first published version: installed as that version stored it', !!old && old.controlled && old.app && old.oldStored >= 31, old || t.tail);
       check('9 its first start after this release works, and the new version replaces the old worker at once', !!fl && !!fl.first && fl.first.app === true && fl.legacy === false && fl.whole && fl.caches.join() === 'calilog-' + sites.A.id && fl.waiting === false, fl && { first: fl.first, legacy: fl.legacy, caches: fl.caches, whole: fl.whole, waiting: fl.waiting } || t.tail);
-      check('9 the fonts the old version had stored are kept', !!old && !!fl && (old.oldFonts === 0 || fl.fonts >= old.oldFonts), [old && old.oldFonts, fl && fl.fonts]);
+      check('9 the fonts the old version had stored are kept', !!old && old.oldFonts >= 1 && !!fl && fl.legacyFontKept === true, [old && old.oldFonts, fl && { fonts: fl.fonts, kept: fl.legacyFontKept }]);
       check('9 the very next visit, without closing the app, runs the pure new version', pure(nv, 'A') && nv.whole && nv.stored === appFiles && nv.legacy === false, brief(nv) || t.tail);
       check('9 and it starts offline', pure(r['next-visit-offline'], 'A'), brief(r['next-visit-offline']) || t.tail);
     }

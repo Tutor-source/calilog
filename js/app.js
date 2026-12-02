@@ -1397,25 +1397,27 @@
       e.target.value = '';
       if (f) importFile(f);
     });
-    const sayUpdate = text => { const m = ref('updatemsg'); m.hidden = !text; m.textContent = text || ''; };
+    // The message is put in after its (empty) element is shown, so a screen reader announces it.
+    const sayUpdate = text => { const m = ref('updatemsg'); m.textContent = ''; m.hidden = !text; if (text) setTimeout(() => { if (el.isConnected) m.textContent = text; }, 60); };
     const offerReload = () => { const b = el.querySelector('[data-action="update"]'); b.textContent = 'Reload to update'; b.setAttribute('data-ready', '1'); sayUpdate('A new version is ready.'); };
     if (update.supported) {
       update.version().then(id => {
         if (!el.isConnected) return;
-        ref('version').textContent = id ? 'Version ' + String(id).slice(0, 8) : 'This copy is not stored for offline use.';
+        ref('version').textContent = id ? 'Version ' + String(id).slice(0, 8) : 'Not stored for offline use yet.';
         ref('version').hidden = false;
-        ref('updaterow').hidden = false;
+        ref('updaterow').hidden = !id;                       // nothing to update while no version is stored
       });
       update.ready().then(ready => { if (ready && el.isConnected) offerReload(); });
     }
     actions(el, {
       update(b) {
         if (b.getAttribute('data-ready') === '1') { update.apply(); return; }
-        b.disabled = true;
+        if (b.getAttribute('aria-disabled') === 'true') return;       // already looking; the button keeps the focus
+        b.setAttribute('aria-disabled', 'true');
         sayUpdate('Looking for a new version\u2026');
         update.check().then(r => {
           if (!el.isConnected) return;
-          b.disabled = false;
+          b.removeAttribute('aria-disabled');
           if (r === 'ready') offerReload();
           else sayUpdate(r === 'current' ? 'You have the latest version.'
             : r === 'offline' ? 'Could not reach the server. Try again when you are online.'
@@ -1630,7 +1632,7 @@
     apply() {}                                             // switch to the waiting version (reloads the page)
   };
   function registerWorker(sw) {
-    let asked = false;                       // this page asked for the switch and is waiting for it
+    let askedAt = 0;                         // when this page asked for the switch (0: it did not)
     let had = !!sw.controller;               // a worker already controlled this page when it loaded
     let again = null;
     const reload = () => location.reload();
@@ -1639,9 +1641,9 @@
     const inTheWay = () => sheets.length > 0 || !!holdState || rest.running || !!doc.querySelector('.toast-action');
     function switchNow(reg) {
       if (!reg.waiting) { reload(); return; }
-      asked = true;
+      askedAt = Date.now();
       reg.waiting.postMessage({ type: 'calilog-activate' });
-      setTimeout(() => { if (asked) { asked = false; offer(reg); } }, 6000);     // it did not take over: offer again
+      setTimeout(() => { if (askedAt) offer(reg); }, 6000);                      // it has not taken over yet: show the notice again
     }
     function offer(reg) {
       clearTimeout(again);
@@ -1651,7 +1653,9 @@
     }
     const watch = (reg, w) => { if (w) w.addEventListener('statechange', () => { if (w.state === 'installed') offer(reg); }); };
     sw.addEventListener('controllerchange', () => {
-      if (asked) { asked = false; reload(); return; }
+      // The switch this page asked for may come late (the old worker finishes what it was doing first).
+      if (askedAt && Date.now() - askedAt < 60000) { askedAt = 0; reload(); return; }
+      askedAt = 0;
       if (had) toast('CaliLog was updated.', { ms: 15000, action: { label: 'Reload', onTap: reload } });   // not asked for by this page
       had = true;
     });
