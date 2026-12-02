@@ -12,7 +12,7 @@ The training guidance is general information, not medical advice.
 node tools/serve.js 4174
 ```
 
-Then open http://localhost:4174. The preview is only reachable from the same computer.
+Then open http://localhost:4174. The preview is only reachable from the same computer. It always shows the files as they are on disk; the offline copy exists only on the published site (`node tools/test-site.js` tests it).
 
 ## Your data
 
@@ -55,6 +55,6 @@ Things to know:
 
 - **Pages setting.** In the repository's Settings, under Pages, the source must be "Deploy from a branch" with `gh-pages` and `/ (root)`. Never point it at `main`.
 - **Identity.** The repository is public, so `tools/publish.js` only publishes commits signed with a GitHub private relay address (`<id>+<name>@users.noreply.github.com`) and that same name. Set both with `git config user.name` and `git config user.email` in this repository before committing.
-- **File list.** When a file is added, removed or renamed, update the `SHELL` list in `sw.js` and raise the cache name (`calilog-v2` to `calilog-v3`). `tools/publish.js` stops if that list and `index.html` disagree.
-- **Known limit.** The first time the app is opened after a new version is published, it can still run some files of the previous version. Opening it once more brings everything up to date.
+- **Versions.** Nothing is numbered by hand. `tools/publish.js` writes the list of the site's files, with a checksum for each, into the published `sw.js`; any change to any file makes a new version.
+- **How devices update.** A device downloads a new version completely and checks every file while it keeps running the old one. The new version takes over the next time the app is opened after being closed, or at once when "Reload" is pressed in the notice the app shows. A device never runs a mix of two versions, and a half-finished upload is refused as a whole.
 - **Other sites.** Do not publish other sites under the same GitHub account without checking them first: they would share this app's saved data.
