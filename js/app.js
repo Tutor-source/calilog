@@ -128,7 +128,8 @@
  *
  * SETTINGS AND THEME
  *   CaliApp.settings.open({ section? })   the settings sheet; section 'sync' scrolls to the GitHub part. Sections:
- *       Programme (Home week / Gym week -> plans.active, saved, refresh), Plan start date (settings.startedOn),
+ *       Programme (Home week / Gym week -> plans.active, saved, refresh), Plan start date (settings.startedOn, and
+ *       for a weekly programme the weekday its first session falls on -> CaliLogic.setFirstDay, plans saved),
  *       Appearance (Night / Dawn), Rest timer sound (settings.restSound), Sync with GitHub (status, owner / repo /
  *       branch / token form, Save and test, Sync now, Disconnect), Your data (Export JSON, Import with merge or
  *       replace, Reset the active programme), About.
@@ -1292,6 +1293,7 @@
 
   /* ============================================================== settings */
   const settingsUi = { handle: null, update: null };
+  const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
   const PROG_DESC = {
     home: 'Seven set days at home: skill, strength, mobility and a rest day.',
     gym: 'One session you repeat 2\u20133 times a week, around your gym days.'
@@ -1321,6 +1323,11 @@
     <button type="button" class="btn btn-plain btn-sm" data-action="startToday">Today</button>
   </div>
   <p class="set-desc" data-ref="weekline"></p>
+  <div data-ref="firstday" hidden>
+    <p class="field-label" id="set-firstday-label">First session of the week falls on</p>
+    <div class="seg seg-7" role="group" aria-labelledby="set-firstday-label">${[1, 2, 3, 4, 5, 6, 0].map(d => html`<button type="button" class="seg-btn" data-action="firstday" data-id="${String(d)}" aria-label="${DAY_NAMES[d]}" aria-pressed="false">${DAY_NAMES[d].slice(0, 3)}</button>`)}</div>
+    <p class="set-desc" data-ref="firstdayline"></p>
+  </div>
 </section>
 <section class="set-section" data-sec="appearance">
   <h3 class="set-section-title">Appearance</h3>
@@ -1377,6 +1384,18 @@
         : n ? 'You are in week ' + n + ' of your plan.' : 'Your plan starts on ' + fmt.date(so, 'long') + '.';
     };
     weekLine();
+    // The weekday the week's first session falls on (weekly programmes only), and the week that follows from it.
+    const firstDayUi = () => {
+      const box = ref('firstday');
+      const first = logic.firstDay(store.data.plans);
+      box.hidden = first === null;
+      if (first === null) return;
+      box.querySelectorAll('[data-action="firstday"]').forEach(x => x.setAttribute('aria-pressed', String(Number(x.getAttribute('data-id')) === first)));
+      const p = logic.programme(store.data.plans);
+      const week = (p.days || []).filter(d => d && d.dow != null).slice().sort((a, b) => ((a.dow - first + 7) % 7) - ((b.dow - first + 7) % 7));
+      ref('firstdayline').textContent = 'Your week: ' + week.map(d => DAY_NAMES[d.dow].slice(0, 3) + ' ' + (d.type === 'mobility' ? 'mobility' : d.type)).join(', ') + '.';
+    };
+    firstDayUi();
     settingsUi.update = () => {
       const l = syncLine(syncStatus());
       const box = ref('syncline');
@@ -1434,10 +1453,19 @@
         el.querySelectorAll('[data-action="prog"]').forEach(x => x.setAttribute('aria-pressed', String(x === b)));
         const r = el.querySelector('[data-action="reset"]');
         if (r) r.textContent = 'Reset ' + progName(id) + ' to its default';
+        firstDayUi();
         refresh();
         toast('Switched to ' + progName(id));
       },
       startToday() { const v = today(); ref('started').value = v; setStart(v); },
+      firstday(b) {
+        const dow = Number(b.getAttribute('data-id'));
+        if (!logic.setFirstDay(store.data.plans, store.data.plans.active, dow)) return;
+        store.save('plans');
+        firstDayUi();
+        refresh();
+        toast('Your week now starts on ' + DAY_NAMES[dow]);
+      },
       theme(b) {
         theme.set(b.getAttribute('data-id'));
         el.querySelectorAll('[data-action="theme"]').forEach(x => x.setAttribute('aria-pressed', String(x === b)));
@@ -1500,6 +1528,7 @@
             if (!yes) return;
             logic.resetProgramme(store.data.plans, id);
             store.save('plans');
+            if (el.isConnected) firstDayUi();
             refresh();
             toast(progName(id) + ' is back to its default');
           });

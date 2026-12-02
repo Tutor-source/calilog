@@ -380,6 +380,7 @@ button.list-row:active,a.list-row:active{background:var(--s3)}
 .seg-btn{flex:1;min-height:40px;padding:0 10px;border-radius:10px;font-size:14px;font-weight:600;color:var(--t2);position:relative;transition:background-color .15s,color .15s}
 .seg-btn::after{content:'';position:absolute;left:0;right:0;top:-2px;bottom:-2px}
 .seg-btn:hover{color:var(--text)}
+.seg-7 .seg-btn{padding:0 2px;font-size:13px}
 .seg-btn[aria-pressed="true"],.seg-btn[aria-checked="true"],.seg-btn.is-on{background:var(--s4);color:var(--text);box-shadow:var(--shadow-sm)}
 
 /* ---------------------------------------------------------------- stepper */

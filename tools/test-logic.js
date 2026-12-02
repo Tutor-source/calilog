@@ -474,6 +474,54 @@ check('newSession: row count follows target.sets[0] (3 sets -> 3 rows, 1 set -> 
   assert.strictEqual(rows([0, 2]), 1);
   assert.strictEqual(rows(null), 1);
 });
+check('setFirstDay: moves the whole week so that its first session falls on the chosen weekday', () => {
+  const p = freshPlans();
+  assert.strictEqual(L.firstDay(p), 1);                                   // the default week starts on Monday
+  assert.strictEqual(L.firstDay(p, 'home'), 1);
+  assert.strictEqual(L.setFirstDay(p, 'home', 0), true);                  // Sunday
+  assert.strictEqual(L.firstDay(p, 'home'), 0);
+  // 2024-01-07 is a Sunday: from there the plan's own order runs Sunday to Saturday
+  const ids = ['2024-01-07', '2024-01-08', '2024-01-09', '2024-01-10', '2024-01-11', '2024-01-12', '2024-01-13'].map((d) => L.dayFor(p, d).day.id);
+  eq(ids, ['home-mon', 'home-tue', 'home-wed', 'home-thu', 'home-fri', 'home-sat', 'home-sun']);
+  // nothing but the weekdays changed
+  const q = freshPlans();
+  q.programmes.home.days.forEach((d, i) => { d.dow = p.programmes.home.days[i].dow; });
+  eq(p, q);
+  // any weekday works, and Monday gives the default back exactly
+  for (let dow = 0; dow <= 6; dow++) {
+    L.setFirstDay(p, 'home', dow);
+    eq(p.programmes.home.days.map((d) => d.dow), [0, 1, 2, 3, 4, 5, 6].map((i) => (dow + i) % 7));
+  }
+  assert.strictEqual(L.setFirstDay(p, 'home', 1), true);
+  eq(p, freshPlans());
+});
+check('setFirstDay: refuses what it cannot do, and changes nothing then', () => {
+  const p = freshPlans();
+  const before = JSON.stringify(p);
+  [7, -1, 1.5, '0', null, undefined, NaN, Infinity].forEach((bad) => assert.strictEqual(L.setFirstDay(p, 'home', bad), false, String(bad)));
+  assert.strictEqual(L.setFirstDay(p, 'home', 1), false);                 // already Monday
+  assert.strictEqual(L.setFirstDay(p, 'gym', 0), false);                  // a flex programme has no weekdays
+  assert.strictEqual(L.firstDay(p, 'gym'), null);
+  assert.strictEqual(L.setFirstDay(p, 'nope', 0), false);
+  assert.strictEqual(L.setFirstDay(null, 'home', 0), false);
+  assert.strictEqual(L.firstDay({}, 'home'), null);
+  assert.strictEqual(JSON.stringify(p), before);
+});
+check('setFirstDay: the week view follows, and a reset keeps the chosen weekday', () => {
+  const p = freshPlans();
+  eq(L.weekOf([], p, '2024-01-10').days.map((d) => d.planned && d.planned.type), ['skill', 'strength', 'strength', 'mobility', 'skill', 'strength', 'rest']);
+  L.setFirstDay(p, 'home', 0);
+  // the week view still runs Monday 8 to Sunday 14 January 2024; the sessions in it have moved one day earlier
+  eq(L.weekOf([], p, '2024-01-10').days.map((d) => d.planned && d.planned.type), ['strength', 'strength', 'mobility', 'skill', 'strength', 'rest', 'skill']);
+  L.swapExercise(p, 'home-mon-3', 'pull-up');                             // a change that a reset undoes
+  L.resetProgramme(p, 'home');
+  assert.strictEqual(L.firstDay(p, 'home'), 0);
+  assert.strictEqual(L.dayFor(p, '2024-01-07').day.id, 'home-mon');
+  const fresh = freshPlans();
+  L.setFirstDay(fresh, 'home', 0);
+  eq(p.programmes.home, fresh.programmes.home);                           // otherwise exactly the default again
+  assert.strictEqual(Lib.programme('home').days[0].dow, 1);               // the library itself is untouched
+});
 check('newSession: a damaged plan cannot ask for more than 20 rows (huge, infinite or unreadable set counts)', () => {
   const mk = (sets) => ({ id: 'd', title: 'T', items: [{ slot: 'd-1', block: 'strength', exerciseId: 'push-up', altExerciseId: null,
     sets, range: [8, 12], unit: 'reps', perSide: false, rest: null, restSec: 60, rir: [1, 2], note: '', optional: false, light: false }] });
@@ -1278,6 +1326,8 @@ check('functions never modify the sessions or the library they read', () => {
   L.removeItem(p, 'home-tue-2');
   L.updateItem(p, 'home-wed-2', { sets: [9, 9] });
   L.resetProgramme(p, 'gym');
+  L.setFirstDay(p, 'home', 0);
+  L.resetProgramme(p, 'home');
   assert.strictEqual(JSON.stringify([Lib.EXERCISES, Lib.PATHS, Lib.PROGRAMMES, Lib.ROUTINES]), libBefore);
 });
 

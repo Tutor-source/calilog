@@ -10,7 +10,8 @@
  * Covers: Library "Add to today" on a move already planned creates no session and no week 1; Progress "Log this day"
  * shows that day and the first tick is saved to it; the old recipe (state.todayDate + go) re-renders through onShow;
  * "Edit this session" with two sessions on one date edits the one opened; "Back to today" clears the pin; the
- * placement result's "Add to my plan..." also sets the step and closes the check; the session note is saved on pagehide.
+ * placement result's "Add to my plan..." also sets the step and closes the check; the session note is saved on pagehide;
+ * Settings can move the whole week so that its first session falls on another weekday.
  */
 const R = {};
 const A = window.CaliApp, GS = window.CaliStore, GL = window.CaliLogic;
@@ -122,6 +123,28 @@ if (addBtn) { click(addBtn); await sleep(500); }
 const lv = GS.data.settings.pathLevels || {};
 ok('place_add_sets_level', lv.planche === want, [lv, want]);
 ok('place_add_closes', $$('.sheet-layer:not(.is-closing)').length === 0, $$('.sheet-layer').length);
+
+// 7. Settings: the weekday the week's first session falls on
+A.settings.open({}); await sleep(350);
+const fd = () => document.querySelector('.sheet [data-ref="firstday"]');
+const pressed = () => { const b = document.querySelector('.sheet [data-action="firstday"][aria-pressed="true"]'); return b ? b.getAttribute('data-id') : null; };
+ok('firstday_row_shown', !!fd() && !fd().hidden && pressed() === '1', [fd() && fd().hidden, pressed()]);
+click('.sheet [data-action="firstday"][data-id="0"]'); await sleep(300);
+const homeDays = GS.data.plans.programmes.home.days;
+ok('firstday_moves_week', GL.firstDay(GS.data.plans) === 0 && homeDays[0].dow === 0 && homeDays[6].dow === 6 && GL.dayFor(GS.data.plans, '2026-12-06').day.id === 'home-mon' && pressed() === '0', homeDays.map(d => d.dow));
+ok('firstday_saved', JSON.parse(localStorage.getItem('calilog_data_plans')).programmes.home.days[0].dow === 0);
+ok('firstday_line', text('.sheet [data-ref="firstdayline"]') === 'Your week: Sun skill, Mon strength, Tue strength, Wed mobility, Thu skill, Fri strength, Sat rest.', text('.sheet [data-ref="firstdayline"]'));
+const sunday = GL.dayFor(GS.data.plans, '2026-12-06').day;
+A.showDay('2026-12-06'); await sleep(400);          // the Today screen, showing that Sunday
+ok('firstday_today_shows_it', text(todayScr).indexOf(sunday.title) >= 0, sunday.title);
+A.showDay(null); await sleep(250);
+click('.sheet [data-action="prog"][data-id="gym"]'); await sleep(300);
+ok('firstday_hidden_for_flex', fd().hidden === true);
+click('.sheet [data-action="prog"][data-id="home"]'); await sleep(300);
+ok('firstday_back_for_weekly', fd().hidden === false && pressed() === '0', pressed());
+click('.sheet [data-action="firstday"][data-id="1"]'); await sleep(300);
+ok('firstday_monday_again', GL.firstDay(GS.data.plans) === 1 && pressed() === '1' && GL.dayFor(GS.data.plans, '2026-12-07').day.id === 'home-mon');
+click('.sheet-backdrop'); await sleep(250);
 
 const fails = Object.keys(R).filter(k => R[k] !== 'PASS');
 return { pass: fails.length === 0, total: Object.keys(R).length, fails, results: R };

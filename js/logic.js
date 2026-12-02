@@ -33,6 +33,11 @@
  *  programme(plans, id?) -> Programme | null        the user's copy; the active one when id is omitted
  *  dayFor(plans, dateStr, programmeId?) -> { programme, day } | null
  *      weekly: the day whose dow matches the date. flex: its single session day. Active programme unless given.
+ *  firstDay(plans, programmeId?) -> 0..6 | null     the weekday (0 = Sunday) of a weekly programme's first day (days[0]);
+ *      null for a flex programme or one without days.
+ *  setFirstDay(plans, programmeId, dow) -> boolean  moves the whole week of a weekly programme so that its first day
+ *      falls on weekday dow; every day keeps its distance to the first one. true = something changed, save plans.
+ *      Anything else (flex programme, unknown id, dow not a whole number 0..6, already there) changes nothing: false.
  *  findItem(plans, slot) -> { programme, day, item, index } | null      searches both programmes (slots are unique)
  *  swapExercise(plans, slot, newExerciseId, { allMatching?: false, exercise? }) -> [slot, ...]
  *      Replaces the exercise in that slot (and with allMatching in every slot of the SAME programme that currently has
@@ -51,7 +56,8 @@
  *  removeItem(plans, slot) -> boolean
  *  updateItem(plans, slot, patch) -> Item | null     shallow merge of patch (arrays/objects copied); slot cannot change
  *  moveItem(plans, slot, delta) -> boolean           moves within its day; false when it would leave the list or delta is 0
- *  resetProgramme(plans, programmeId) -> Programme | null     back to the CaliLib default (deep copy, keeping slotSeq); null if unknown id
+ *  resetProgramme(plans, programmeId) -> Programme | null     back to the CaliLib default (deep copy, keeping slotSeq
+ *      and the weekday the week starts on, see setFirstDay); null if unknown id
  *
  * Sessions
  *  resolveDay(day) -> [ entry ]
@@ -237,6 +243,23 @@
       if (days[i] && days[i].dow === dow) return { programme: p, day: days[i] };
     }
     return null;
+  }
+
+  function isDow(v) { return isNum(v) && v === Math.floor(v) && v >= 0 && v <= 6; }
+  function firstDay(plans, programmeId) {
+    var p = programme(plans, programmeId);
+    if (!p || p.schedule !== 'weekly') return null;
+    var days = arr(p.days);
+    return days.length && isObj(days[0]) && isDow(days[0].dow) ? days[0].dow : null;
+  }
+  function setFirstDay(plans, programmeId, dow) {
+    var from = firstDay(plans, programmeId);
+    if (from === null || !isDow(dow) || dow === from) return false;
+    var shift = (dow - from + 7) % 7;
+    arr(programme(plans, programmeId).days).forEach(function (d) {
+      if (isObj(d) && isDow(d.dow)) d.dow = (d.dow + shift) % 7;
+    });
+    return true;
   }
 
   function allProgrammes(plans) {
@@ -435,8 +458,10 @@
     if (!isObj(plans.programmes)) plans.programmes = {};
     var old = plans.programmes[programmeId];
     var seq = isObj(old) && isObj(old.slotSeq) ? clone(old.slotSeq) : null;
+    var first = firstDay(plans, programmeId);
     plans.programmes[programmeId] = clone(lib);
     if (seq) plans.programmes[programmeId].slotSeq = seq;      // retired added slots stay retired
+    if (first !== null) setFirstDay(plans, programmeId, first);  // the week keeps starting on the weekday that was chosen
     return plans.programmes[programmeId];
   }
 
@@ -977,7 +1002,7 @@
   /* ------------------------------------------------------------------ export ---- */
 
   root.CaliLogic = {
-    ensurePlans: ensurePlans, programme: programme, dayFor: dayFor, findItem: findItem,
+    ensurePlans: ensurePlans, programme: programme, dayFor: dayFor, firstDay: firstDay, setFirstDay: setFirstDay, findItem: findItem,
     swapExercise: swapExercise, addItem: addItem, removeItem: removeItem, updateItem: updateItem,
     moveItem: moveItem, resetProgramme: resetProgramme,
     resolveDay: resolveDay, newSession: newSession, blankSession: blankSession, addExercise: addExercise,
