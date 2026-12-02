@@ -38,6 +38,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const vm = require('vm');
 
 const ROOT = path.resolve(__dirname, '..');
 const BRANCH = 'gh-pages';
@@ -93,21 +94,41 @@ function siteFiles(ref) {
 
 /* ---------------------------------------------------------------------------------------- building */
 
-const PLACEHOLDER = /\/\*BUILD\*\/[\s\S]*?\/\*BUILD\*\//g;
+const MARK = '/*BUILD*/';
+const PLACEHOLDER = /\/\*BUILD\*\/[\s\S]*?\/\*BUILD\*\//;
+
+/**
+ * The BUILD object inside an sw.js (finished or not), or null when it is not there in the one form the worker can
+ * read: "const BUILD = <marker>{ ... }<marker>" with the marker appearing exactly twice in the whole file.
+ */
+function readBuild(sw) {
+  const text = String(sw);
+  if (text.split(MARK).length - 1 !== 2) return null;
+  const m = /const BUILD = \/\*BUILD\*\/([\s\S]*?)\/\*BUILD\*\/;/.exec(text);
+  if (!m) return null;
+  let build;
+  try { build = JSON.parse(m[1]); } catch (e) { return null; }           // the placeholder is written as JSON
+  return build && typeof build === 'object' && build.files && typeof build.files === 'object' ? build : null;
+}
 
 /**
  * Fills in sw.js for one exact set of files. files: Map of path -> Buffer for every file of the site except sw.js.
  * Returns { id, sw } where sw is the finished sw.js as a Buffer. The same files and template always give the same
- * result.
+ * result. Stops unless the result is a working script that carries exactly this list.
  */
 function stampSite(files, swTemplate) {
-  const found = String(swTemplate).match(PLACEHOLDER) || [];
-  if (found.length !== 1) stop('sw.js must contain the /*BUILD*/ ... /*BUILD*/ placeholder exactly once (found ' + found.length + ').');
+  const text = String(swTemplate);
+  if (!readBuild(text)) stop('sw.js must contain  const BUILD = ' + MARK + '{ "id": null, "files": {} }' + MARK + ';  once, and the marker ' + MARK + ' nowhere else.');
   const hashes = {};
   for (const name of [...files.keys()].sort()) hashes[name] = sha256(files.get(name));
-  const id = sha256(JSON.stringify(hashes) + '\n' + sha256(Buffer.from(String(swTemplate), 'utf8'))).slice(0, 16);
+  const id = sha256(JSON.stringify(hashes) + '\n' + sha256(Buffer.from(text, 'utf8'))).slice(0, 16);
   const build = JSON.stringify({ id: id, files: hashes }, null, 1).replace(/\n */g, ' ');
-  return { id: id, sw: Buffer.from(String(swTemplate).replace(PLACEHOLDER, () => '/*BUILD*/' + build + '/*BUILD*/'), 'utf8') };
+  const sw = text.replace(PLACEHOLDER, () => MARK + build + MARK);
+  // Read it back the way the worker's users do, and make sure it is still a script.
+  const back = readBuild(sw);
+  if (!back || back.id !== id || JSON.stringify(back.files) !== JSON.stringify(hashes)) stop('the finished sw.js does not carry the list of files; nothing was built.');
+  try { new vm.Script(sw, { filename: 'sw.js' }); } catch (e) { stop('the finished sw.js is not valid JavaScript (' + e.message + '); nothing was built.'); }
+  return { id: id, sw: Buffer.from(sw, 'utf8') };
 }
 
 /** The whole site at a commit: { id, files: Map path -> Buffer } with the finished sw.js (and without .nojekyll). */
@@ -139,7 +160,14 @@ function buildTree(ref, site) {
     git(['update-index', '--add', '--cacheinfo', '100644,' + sw + ',sw.js'], { env });
     const empty = git(['hash-object', '-w', '--stdin'], { input: '' }).trim();
     git(['update-index', '--add', '--cacheinfo', '100644,' + empty + ',.nojekyll'], { env });
-    return git(['write-tree'], { env }).trim();
+    const tree = git(['write-tree'], { env }).trim();
+    // The tree must be the site and nothing else, with the finished sw.js in it.
+    const names = git(['ls-tree', '-r', '--name-only', tree]).split(/\r?\n/).filter(Boolean).sort();
+    const expected = [...site.files.keys(), '.nojekyll'].sort();
+    if (names.join('\n') !== expected.join('\n') || Buffer.compare(git(['cat-file', 'blob', tree + ':sw.js'], { encoding: 'buffer' }), site.files.get('sw.js')) !== 0) {
+      stop('the site that was put together is not the site that was built; nothing was published.');
+    }
+    return tree;
   } finally {
     try { fs.unlinkSync(index); } catch (e) { /* nothing to remove */ }
   }
@@ -304,8 +332,8 @@ function main(args) {
 }
 
 module.exports = {
-  siteFiles: siteFiles, pageFiles: pageFiles, buildSite: buildSite, stampSite: stampSite, siteAddress: siteAddress,
-  identityProblem: identityProblem, Stop: Stop,
+  siteFiles: siteFiles, pageFiles: pageFiles, buildSite: buildSite, stampSite: stampSite, readBuild: readBuild,
+  siteAddress: siteAddress, identityProblem: identityProblem, Stop: Stop,
 };
 
 if (require.main === module) {

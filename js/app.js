@@ -182,6 +182,8 @@
  *   subscribes to CaliStore 'change' (refresh) and 'sync' (indicator), checks for a date change every minute and
  *   when the page becomes visible, and registers sw.js and the manifest when served over http(s) (both are skipped
  *   on file://, where browsers block them).
+ *   A newer version of the app waits until the app is reopened; registerWorker shows a "new version is ready"
+ *   notice with Reload, and Settings > About shows the version and a "Check for updates" button (see `update`).
  *
  * DOM the shell owns (do not restyle from screen CSS): #app.app > .app-rail, .app-main (.sync-banner, .screens >
  *   .screen[data-screen] > .screen-body, .restbar), .app-detail (.detail-empty, .detail-page...), .tabbar;
@@ -1361,6 +1363,9 @@
 <section class="set-section" data-sec="about">
   <h3 class="set-section-title">About</h3>
   <p class="set-desc">CaliLog, your calisthenics log.</p>
+  <p class="set-desc" data-ref="version" hidden></p>
+  <div class="btn-row" data-ref="updaterow" hidden><button type="button" class="btn btn-secondary btn-sm" data-action="update">Check for updates</button></div>
+  <p class="set-msg" data-ref="updatemsg" role="status" hidden></p>
   <p class="set-desc">General training guidance, not medical advice. Sharp or lasting joint pain means back off.</p>
 </section>`);
     const ref = n => el.querySelector('[data-ref="' + n + '"]');
@@ -1392,7 +1397,33 @@
       e.target.value = '';
       if (f) importFile(f);
     });
+    const sayUpdate = text => { const m = ref('updatemsg'); m.hidden = !text; m.textContent = text || ''; };
+    const offerReload = () => { const b = el.querySelector('[data-action="update"]'); b.textContent = 'Reload to update'; b.setAttribute('data-ready', '1'); sayUpdate('A new version is ready.'); };
+    if (update.supported) {
+      update.version().then(id => {
+        if (!el.isConnected) return;
+        ref('version').textContent = id ? 'Version ' + String(id).slice(0, 8) : 'This copy is not stored for offline use.';
+        ref('version').hidden = false;
+        ref('updaterow').hidden = false;
+      });
+      update.ready().then(ready => { if (ready && el.isConnected) offerReload(); });
+    }
     actions(el, {
+      update(b) {
+        if (b.getAttribute('data-ready') === '1') { update.apply(); return; }
+        b.disabled = true;
+        sayUpdate('Looking for a new version\u2026');
+        update.check().then(r => {
+          if (!el.isConnected) return;
+          b.disabled = false;
+          if (r === 'ready') offerReload();
+          else sayUpdate(r === 'current' ? 'You have the latest version.'
+            : r === 'offline' ? 'Could not reach the server. Try again when you are online.'
+            : r === 'failed' ? 'The new version could not be downloaded completely. It will be tried again later.'
+            : r === 'downloading' ? 'A new version is still downloading. Look again in a minute.'
+            : 'Updates are not available here.');
+        });
+      },
       prog(b) {
         const id = b.getAttribute('data-id');
         if (store.data.plans.active === id) return;
@@ -1590,40 +1621,79 @@
   }
   /* The service worker (sw.js) keeps one complete version of the app on the device. A newer version is downloaded in
      the background and then WAITS: it takes over when the app is next opened after being closed, or at once when
-     "Reload" is pressed in the notice shown here. */
+     "Reload" is pressed, in the notice shown here or in Settings. `update` is what Settings uses. */
+  const update = {
+    supported: false,                                      // true once a service worker is being registered
+    version() { return Promise.resolve(null); },           // -> the id of the version in use, or null
+    ready() { return Promise.resolve(false); },            // -> is a newer version downloaded and waiting?
+    check() { return Promise.resolve('none'); },           // asks the server -> 'ready' | 'current' | 'downloading' | 'failed' | 'offline' | 'none'
+    apply() {}                                             // switch to the waiting version (reloads the page)
+  };
   function registerWorker(sw) {
-    let asked = false;                       // this page pressed Reload
+    let asked = false;                       // this page asked for the switch and is waiting for it
     let had = !!sw.controller;               // a worker already controlled this page when it loaded
+    let again = null;
     const reload = () => location.reload();
-    function offer(reg) {
-      if (!reg.waiting || !sw.controller) return;          // nothing is waiting, or this is the very first install
-      toast('A new version of CaliLog is ready.', {
-        ms: 15000,
-        action: { label: 'Reload', onTap: () => {
-          asked = true;
-          if (reg.waiting) reg.waiting.postMessage({ type: 'calilog-activate' }); else reload();
-        } }
-      });
+    // Not in the middle of something: an open sheet, a hold being timed, a running rest, or a notice with a button
+    // (such as Undo) that this notice would replace.
+    const inTheWay = () => sheets.length > 0 || !!holdState || rest.running || !!doc.querySelector('.toast-action');
+    function switchNow(reg) {
+      if (!reg.waiting) { reload(); return; }
+      asked = true;
+      reg.waiting.postMessage({ type: 'calilog-activate' });
+      setTimeout(() => { if (asked) { asked = false; offer(reg); } }, 6000);     // it did not take over: offer again
     }
+    function offer(reg) {
+      clearTimeout(again);
+      if (!reg.waiting || !sw.controller) return;          // nothing is waiting, or this is the very first install
+      if (inTheWay()) { again = setTimeout(() => offer(reg), 8000); return; }
+      toast('A new version of CaliLog is ready.', { ms: 15000, action: { label: 'Reload', onTap: () => switchNow(reg) } });
+    }
+    const watch = (reg, w) => { if (w) w.addEventListener('statechange', () => { if (w.state === 'installed') offer(reg); }); };
     sw.addEventListener('controllerchange', () => {
-      if (asked) { reload(); return; }
-      if (had) toast('CaliLog was updated.', { ms: 15000, action: { label: 'Reload', onTap: reload } });   // another tab asked for it
+      if (asked) { asked = false; reload(); return; }
+      if (had) toast('CaliLog was updated.', { ms: 15000, action: { label: 'Reload', onTap: reload } });   // not asked for by this page
       had = true;
     });
     // updateViaCache 'none': the browser always asks the server for sw.js itself, never an old stored copy.
-    sw.register('sw.js', { updateViaCache: 'none' }).then(reg => {
+    const registered = sw.register('sw.js', { updateViaCache: 'none' }).then(reg => {
       offer(reg);                                          // one was downloaded earlier and is still waiting
-      reg.addEventListener('updatefound', () => {
-        const w = reg.installing;
-        if (w) w.addEventListener('statechange', () => { if (w.state === 'installed') offer(reg); });
-      });
+      watch(reg, reg.installing);                          // a download that began before this code ran
+      reg.addEventListener('updatefound', () => watch(reg, reg.installing));
       let checked = Date.now();
       doc.addEventListener('visibilitychange', () => {
         if (doc.visibilityState !== 'visible') return;
         offer(reg);
         if (Date.now() - checked > 10 * 60 * 1000) { checked = Date.now(); reg.update().catch(() => { /* offline: try again next time */ }); }
       });
-    }).catch(e => console.warn('[CaliLog] service worker not registered', e));
+      return reg;
+    }).catch(e => { console.warn('[CaliLog] service worker not registered', e); return null; });
+
+    update.supported = true;
+    update.version = () => new Promise(resolve => {
+      const w = sw.controller;
+      if (!w) { resolve(null); return; }
+      const ch = new MessageChannel();
+      const t = setTimeout(() => resolve(null), 1500);
+      ch.port1.onmessage = e => { clearTimeout(t); resolve((e.data && e.data.id) || null); };
+      try { w.postMessage({ type: 'calilog-version' }, [ch.port2]); } catch (e) { clearTimeout(t); resolve(null); }
+    });
+    update.ready = () => registered.then(reg => !!(reg && reg.waiting && sw.controller));
+    update.apply = () => { registered.then(reg => { if (reg) switchNow(reg); }); };
+    update.check = () => registered.then(reg => {
+      if (!reg) return 'none';
+      if (reg.waiting) return 'ready';
+      return reg.update().then(() => new Promise(resolve => {
+        if (reg.waiting) { resolve('ready'); return; }
+        const w = reg.installing;
+        if (!w) { resolve('current'); return; }
+        const t = setTimeout(() => resolve('downloading'), 20000);
+        w.addEventListener('statechange', () => {
+          if (w.state === 'installed' || w.state === 'activated') { clearTimeout(t); resolve('ready'); }
+          else if (w.state === 'redundant') { clearTimeout(t); resolve('failed'); }
+        });
+      }), () => 'offline');
+    });
   }
 
   /* ============================================================== shared state, exercises and sessions */

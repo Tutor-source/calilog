@@ -57,18 +57,15 @@ async function get(rel) {
   return { status: res.status, body: Buffer.from(await res.arrayBuffer()), headers: res.headers };
 }
 
-/* The BUILD object inside a finished sw.js, or null. */
-function readBuild(sw) {
-  const m = /\/\*BUILD\*\/([\s\S]*?)\/\*BUILD\*\//.exec(String(sw));
-  if (!m) return null;
-  try { const b = JSON.parse(m[1]); return b && typeof b === 'object' && b.files && typeof b.files === 'object' ? b : null; } catch (e) { return null; }
-}
-
 async function once() {
   let published, want;                       // the names that should be served, and the bytes each should have
   const problems = [];
   let fromMain = null;
-  try { fromMain = publish.buildSite('HEAD'); } catch (e) { if (fromHead) throw e; }
+  try { fromMain = publish.buildSite('HEAD'); }
+  catch (e) {
+    if (fromHead) throw e;
+    console.log('note: the last commit cannot be built into a site (' + String(e.message).split('\n')[0] + '), so it was not compared with what is published.');
+  }
   if (fromHead) {
     published = [...fromMain.files.keys()].sort().concat('.nojekyll');
     want = (f) => fromMain.files.get(f);
@@ -109,8 +106,8 @@ async function once() {
   // The served sw.js lists the files of this version with their SHA-256: it must describe what is really served.
   let version = '-';
   if (served.has('sw.js')) {
-    const build = readBuild(served.get('sw.js'));
-    if (!build || !build.id) problems.push('NO VERSION       the served sw.js has no filled-in BUILD list (it was not built by tools/publish.js)');
+    const build = publish.readBuild(served.get('sw.js'));
+    if (!build || !build.id) problems.push('NO VERSION       the served sw.js has no filled-in BUILD list the worker could read (it was not built by tools/publish.js)');
     else {
       version = build.id;
       const listed = Object.keys(build.files).sort(), expected = siteList.filter((f) => f !== 'sw.js').sort();
