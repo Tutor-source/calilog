@@ -17,8 +17,12 @@
  *
  * Everything is taken from the last commit (HEAD), never from the working folder, so what goes online is exactly
  * what was committed and tested. Uncommitted changes stop a publish.
- * The file list is worked out from index.html and manifest.json and must agree with the SHELL list in sw.js (the
- * offline copy). If they disagree nothing is published and the difference is printed.
+ *
+ * Versions: the one file that is not copied as it is, is sw.js. Its BUILD placeholder is filled in with an id for
+ * this version and the SHA-256 of every other file of the site. The service worker uses that list to download one
+ * complete, checked set of files and to serve only that set, so a device never runs a mix of two versions and gets
+ * a new version as a whole (see the header of sw.js). Nothing has to be numbered by hand: any change to any file
+ * gives a new id.
  *
  * Identity: the repository is public, so every commit that goes online must be signed with a GitHub private relay
  * address (<id>+<name>@users.noreply.github.com) and with that same <name> as the author name, and its message must
@@ -30,6 +34,7 @@
  */
 'use strict';
 const cp = require('child_process');
+const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -46,6 +51,7 @@ function gitOk(args, opts) {
 }
 class Stop extends Error {}
 function stop(message) { throw new Stop(message); }
+const sha256 = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex');
 
 /* ---------------------------------------------------------------------------------------- the file list */
 
@@ -67,16 +73,9 @@ function pageFiles(html) {
   return out;
 }
 
-/** The SHELL list in sw.js (without './', which stands for index.html). */
-function shellList(sw) {
-  const m = /const SHELL = \[([\s\S]*?)\];/.exec(sw);
-  if (!m) stop('could not find the SHELL list in sw.js.');
-  return [...m[1].matchAll(/'([^']+)'/g)].map((x) => x[1]).filter((p) => p !== './');
-}
-
 /**
  * The files that make up the public site at a commit: sorted, unique, relative paths (without .nojekyll, which is
- * added when the site is built). Throws Stop when the lists disagree or a file is missing from the commit.
+ * added when the site is built). Throws Stop when a file the app needs is missing from the commit.
  */
 function siteFiles(ref) {
   ref = ref || 'HEAD';
@@ -89,22 +88,40 @@ function siteFiles(ref) {
   const list = [...new Set(['index.html'].concat(pageFiles(show('index.html')), ['manifest.json'], icons, ['sw.js']))].sort();
   const missing = list.filter((f) => !tracked.has(f));
   if (missing.length) stop('these files are needed by the app but are not in ' + ref + ' with exactly this spelling: ' + missing.join(', '));
-  const shell = new Set(shellList(show('sw.js')));
-  const mine = new Set(list.filter((f) => f !== 'sw.js'));
-  const notCached = [...mine].filter((f) => !shell.has(f));
-  const notLoaded = [...shell].filter((f) => !mine.has(f));
-  if (notCached.length || notLoaded.length) {
-    stop('index.html and the SHELL list in sw.js disagree.' +
-      (notCached.length ? '\n  loaded by the app but missing from SHELL (would not work offline): ' + notCached.join(', ') : '') +
-      (notLoaded.length ? '\n  in SHELL but not loaded by the app: ' + notLoaded.join(', ') : ''));
-  }
   return list;
 }
 
 /* ---------------------------------------------------------------------------------------- building */
 
-/** Writes a git tree holding exactly the site files (plus an empty .nojekyll) and returns its id. */
-function buildTree(ref, files) {
+const PLACEHOLDER = /\/\*BUILD\*\/[\s\S]*?\/\*BUILD\*\//g;
+
+/**
+ * Fills in sw.js for one exact set of files. files: Map of path -> Buffer for every file of the site except sw.js.
+ * Returns { id, sw } where sw is the finished sw.js as a Buffer. The same files and template always give the same
+ * result.
+ */
+function stampSite(files, swTemplate) {
+  const found = String(swTemplate).match(PLACEHOLDER) || [];
+  if (found.length !== 1) stop('sw.js must contain the /*BUILD*/ ... /*BUILD*/ placeholder exactly once (found ' + found.length + ').');
+  const hashes = {};
+  for (const name of [...files.keys()].sort()) hashes[name] = sha256(files.get(name));
+  const id = sha256(JSON.stringify(hashes) + '\n' + sha256(Buffer.from(String(swTemplate), 'utf8'))).slice(0, 16);
+  const build = JSON.stringify({ id: id, files: hashes }, null, 1).replace(/\n */g, ' ');
+  return { id: id, sw: Buffer.from(String(swTemplate).replace(PLACEHOLDER, () => '/*BUILD*/' + build + '/*BUILD*/'), 'utf8') };
+}
+
+/** The whole site at a commit: { id, files: Map path -> Buffer } with the finished sw.js (and without .nojekyll). */
+function buildSite(ref) {
+  ref = ref || 'HEAD';
+  const files = new Map();
+  for (const f of siteFiles(ref)) if (f !== 'sw.js') files.set(f, git(['show', ref + ':' + f], { encoding: 'buffer' }));
+  const stamped = stampSite(files, git(['show', ref + ':sw.js']));
+  files.set('sw.js', stamped.sw);
+  return { id: stamped.id, files: files };
+}
+
+/** Writes a git tree holding exactly the site (plus an empty .nojekyll) and returns its id. */
+function buildTree(ref, site) {
   const index = path.join(os.tmpdir(), 'calilog-publish-' + process.pid + '.index');
   const env = Object.assign({}, process.env, { GIT_INDEX_FILE: index });
   try {
@@ -114,7 +131,12 @@ function buildTree(ref, files) {
       const m = /^(\d+) blob ([0-9a-f]+)\t(.+)$/.exec(line);
       if (m) entries.set(m[3], m[1] + ',' + m[2]);
     }
-    for (const f of files) git(['update-index', '--add', '--cacheinfo', entries.get(f) + ',' + f], { env });
+    for (const f of site.files.keys()) {
+      if (f === 'sw.js') continue;
+      git(['update-index', '--add', '--cacheinfo', entries.get(f) + ',' + f], { env });
+    }
+    const sw = git(['hash-object', '-w', '--stdin'], { input: site.files.get('sw.js') }).trim();
+    git(['update-index', '--add', '--cacheinfo', '100644,' + sw + ',sw.js'], { env });
     const empty = git(['hash-object', '-w', '--stdin'], { input: '' }).trim();
     git(['update-index', '--add', '--cacheinfo', '100644,' + empty + ',.nojekyll'], { env });
     return git(['write-tree'], { env }).trim();
@@ -123,13 +145,13 @@ function buildTree(ref, files) {
   }
 }
 
-function writeOut(ref, files, dir) {
+function writeOut(site, dir) {
   const out = path.resolve(dir);
   if (fs.existsSync(out) && fs.readdirSync(out).length) stop('the folder ' + out + ' is not empty; give an empty or new folder.');
-  for (const f of files) {
+  for (const [f, bytes] of site.files) {
     const target = path.join(out, f);
     fs.mkdirSync(path.dirname(target), { recursive: true });
-    fs.writeFileSync(target, git(['show', ref + ':' + f], { encoding: 'buffer' }));
+    fs.writeFileSync(target, bytes);
   }
   fs.writeFileSync(path.join(out, '.nojekyll'), '');
   return out;
@@ -204,15 +226,16 @@ function parseArgs(args) {
 function main(args) {
   const opt = parseArgs(args);                                            // an unknown or mistyped option stops here
   const ref = 'HEAD';
-  const files = siteFiles(ref);
 
-  if (opt.list) { files.concat('.nojekyll').forEach((f) => console.log(f)); return; }
+  if (opt.list) { siteFiles(ref).concat('.nojekyll').forEach((f) => console.log(f)); return; }
 
+  const site = buildSite(ref);
+  const count = site.files.size + 1;                                      // with .nojekyll
   const dirty = git(['status', '--porcelain']).trim();
   if (opt.out) {
     if (dirty) console.log('Note: uncommitted changes are NOT included; the site is built from the last commit.');
-    const out = writeOut(ref, files, opt.out);
-    console.log('Wrote ' + (files.length + 1) + ' files to ' + out);
+    const out = writeOut(site, opt.out);
+    console.log('Wrote ' + count + ' files to ' + out + '  (version ' + site.id + ')');
     return;
   }
 
@@ -249,11 +272,11 @@ function main(args) {
     if (problems.length) identityStop('Earlier publish commits on the local ' + BRANCH + ' branch', problems, '\n  The simplest fix: git branch -D ' + BRANCH + ' , then publish again.');
   }
 
-  const tree = buildTree(ref, files);
+  const tree = buildTree(ref, site);
   const head = git(['rev-parse', '--short', ref]).trim();
   let commit = parent;
   if (parent && gitOk(['rev-parse', parent + '^{tree}']) === tree) {
-    console.log('The site already matches ' + head + ' (' + (files.length + 1) + ' files). No new publish commit.');
+    console.log('The site already matches ' + head + ' (' + count + ' files, version ' + site.id + '). No new publish commit.');
   } else {
     const subject = git(['log', '-1', '--format=%s', ref]).trim();
     const stamp = Math.floor(Date.now() / 1000) + ' +0000';               // UTC: the commit does not carry the local time zone
@@ -261,9 +284,9 @@ function main(args) {
       GIT_AUTHOR_NAME: who[0], GIT_AUTHOR_EMAIL: who[1], GIT_COMMITTER_NAME: who[0], GIT_COMMITTER_EMAIL: who[1],
       GIT_AUTHOR_DATE: stamp, GIT_COMMITTER_DATE: stamp,
     });
-    const message = 'Publish ' + head + ': ' + subject + '\n\nBuilt by tools/publish.js from ' + MAIN + '. Only the files the app needs are here.\n';
+    const message = 'Publish ' + head + ': ' + subject + '\n\nBuilt by tools/publish.js from ' + MAIN + ' (version ' + site.id + '). Only the files the app needs are here.\n';
     commit = git(['commit-tree', tree].concat(parent ? ['-p', parent] : [], ['-m', message]), { env }).trim();
-    console.log('Built the site from ' + head + ': ' + (files.length + 1) + ' files -> ' + BRANCH + ' ' + commit.slice(0, 7));
+    console.log('Built the site from ' + head + ': ' + count + ' files, version ' + site.id + ' -> ' + BRANCH + ' ' + commit.slice(0, 7));
   }
   if (gitOk(['rev-parse', '-q', '--verify', 'refs/heads/' + BRANCH]) !== commit) git(['update-ref', 'refs/heads/' + BRANCH, commit]);
 
@@ -276,11 +299,14 @@ function main(args) {
   } catch (e) {
     stop('git push did not succeed (see the message above). If it is a sign-in problem, run "git push origin ' + MAIN + ' ' + BRANCH + '" yourself once so Git can ask you to sign in.');
   }
-  const site = siteAddress();
-  console.log('Pushed. ' + (site ? 'The site updates within a minute or two: ' + site + '\nCheck it:  node tools/check-live.js --wait 300' : ''));
+  const site2 = siteAddress();
+  console.log('Pushed. ' + (site2 ? 'The site updates within a minute or two: ' + site2 + '\nCheck it:  node tools/check-live.js --wait 300' : ''));
 }
 
-module.exports = { siteFiles: siteFiles, pageFiles: pageFiles, shellList: shellList, siteAddress: siteAddress, identityProblem: identityProblem, Stop: Stop };
+module.exports = {
+  siteFiles: siteFiles, pageFiles: pageFiles, buildSite: buildSite, stampSite: stampSite, siteAddress: siteAddress,
+  identityProblem: identityProblem, Stop: Stop,
+};
 
 if (require.main === module) {
   try { main(process.argv.slice(2)); }

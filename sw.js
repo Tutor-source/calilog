@@ -1,113 +1,156 @@
 /*
  * sw.js  -  CaliLog service worker (registered by js/app.js only when the page is served over http or https).
- * Cache: 'calilog-v2'. Bump the version when the file list changes; activate deletes older 'calilog-' caches only
- * (other apps may share this origin, so their caches are never touched).
- *  - install:   precaches the app shell (SHELL below: every file index.html loads, plus the manifest and icons),
- *               one file at a time so a missing file (a script not written yet) never aborts the install; skipWaiting.
- *  - activate:  deletes old calilog- caches; clients.claim.
- *  - the start page (the scope folder itself, or index.html in it): network first, falling back to the cached
- *               index.html (works offline; the routes live in the #fragment, so every deep link is this page).
- *               ONLY an answer to a start-page request that is the app's own page is ever stored as the offline
- *               index.html: opening any other file under the scope, or getting an error or sign-in page back,
- *               must not replace it.
- *  - every other same-origin GET (scripts, styles, icons, data, and other files opened directly):
- *               stale-while-revalidate, each under its own address.
- *  - Google Fonts (fonts.googleapis.com CSS, fonts.gstatic.com files): cache first, cached at run time.
- *  - api.github.com and every other cross-origin request: not intercepted.
- * Keep SHELL in step with the <link> and <script> tags in index.html (tools/publish.js refuses to publish when
- * they disagree).
+ *
+ * One published version of the app is one complete, checked set of files. This worker never mixes two versions.
+ *
+ * BUILD below is filled in by tools/publish.js when the site is built: an id for the version and, for every file of
+ * the app, the SHA-256 of its exact bytes. In the project folder BUILD is empty and the worker does nothing at all
+ * (the local preview reads the files straight from disk).
+ *
+ *  - install:   downloads every file of BUILD into this version's own cache ('calilog-<id>') and checks each one
+ *               against its SHA-256. If a file is missing or different (the server may be half-way through an
+ *               update) the whole install fails and is tried again later; the version in use is not touched.
+ *               Files already stored and checked are not downloaded again.
+ *  - waiting:   a new version does NOT take over while a page of the old one is open. js/app.js shows "A new version
+ *               is ready" with a Reload button; pressing it sends { type: 'calilog-activate' } and the worker takes
+ *               over. Without that, it takes over the next time the app is opened after being closed.
+ *  - activate:  removes the caches of other versions (only names starting with 'calilog-'; other apps on the same
+ *               origin are never touched) and takes control of open pages.
+ *  - fetch:     every file of the app, the start page included, is answered from this version's cache and never
+ *               from the network. A page therefore always runs files that belong together, starts without waiting
+ *               for the network, and works offline. The start page is the scope folder itself or index.html in it
+ *               (the routes live in the #fragment; a query string is ignored).
+ *               If the cache is missing or not complete (cleared by the browser or by another app on this origin)
+ *               the worker answers from the network instead and rebuilds the cache in the background.
+ *  - Google Fonts (fonts.googleapis.com CSS, fonts.gstatic.com files): kept in a cache of their own, which survives
+ *               updates.
+ *  - anything else (api.github.com, other sites, files under the scope that are not part of the app): not touched.
  */
 (function () {
   'use strict';
-  const CACHE = 'calilog-v2';
-  const SHELL = [
-    './', 'index.html', 'styles.css',
-    'css/today.css', 'css/skills.css', 'css/browse.css', 'css/progress.css',
-    'js/library.js', 'js/figure-core.js', 'js/figure.js',
-    'js/poses/reference.js', 'js/poses/press.js', 'js/poses/planche-lsit.js', 'js/poses/pull.js',
-    'js/poses/levers.js', 'js/poses/legs-core.js', 'js/poses/drills.js',
-    'js/store.js', 'js/logic.js', 'js/app.js', 'js/charts.js',
-    'js/screens/today.js', 'js/screens/skills.js', 'js/screens/browse.js', 'js/screens/progress.js',
-    'js/boot.js',
-    'manifest.json', 'icon.svg', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png'
-  ];
+  const BUILD = /*BUILD*/{ id: null, files: {} }/*BUILD*/;
+
+  const PREFIX = 'calilog-';
+  const CACHE = BUILD.id ? PREFIX + BUILD.id : null;      // null: not a published build, nothing is cached
+  const FONT_CACHE = PREFIX + 'fonts';
   const FONT_HOSTS = ['fonts.googleapis.com', 'fonts.gstatic.com'];
   const scope = self.registration ? self.registration.scope : self.location.href;
-  const INDEX = new URL('index.html', scope).href;
-  const SCOPE_PATH = new URL(scope).pathname;                       // '/calilog/' on the published site, '/' locally
+  const SCOPE_PATH = new URL(scope).pathname;             // '/calilog/' on the published site
+  const urlOf = (path) => new URL(path, scope).href;
+  const DONE_URL = urlOf('__calilog-complete__');         // a marker entry: this cache holds every file of BUILD
 
-  function isStartPage(url) {
-    return url.origin === self.location.origin && (url.pathname === SCOPE_PATH || url.pathname === SCOPE_PATH + 'index.html');
+  function sha256(buffer) {
+    return crypto.subtle.digest('SHA-256', buffer).then((digest) =>
+      Array.from(new Uint8Array(digest)).map((b) => (b < 16 ? '0' : '') + b.toString(16)).join(''));
   }
-  function isHtml(res) { return /^text\/html\b/i.test(res.headers.get('Content-Type') || ''); }
 
-  self.addEventListener('install', ev => {
-    ev.waitUntil(
-      caches.open(CACHE)
-        .then(cache => Promise.all(SHELL.map(u => cache.add(new Request(new URL(u, scope).href, { cache: 'reload' })).catch(() => null))))
-        .then(() => self.skipWaiting())
-    );
+  /* ------------------------------------------------------------------ this version's cache */
+
+  /* Downloads and checks one file, unless it is already stored. */
+  function store(cache, path) {
+    const url = urlOf(path);
+    return cache.match(url).then((hit) => {
+      if (hit) return null;
+      return fetch(new Request(url, { cache: 'no-cache' })).then((res) => {
+        if (!res.ok) throw new Error(path + ' answered ' + res.status);
+        const type = res.headers.get('Content-Type');
+        return res.arrayBuffer().then((bytes) => sha256(bytes).then((hash) => {
+          if (hash !== BUILD.files[path]) throw new Error(path + ' is not the file this version expects');
+          return cache.put(url, new Response(bytes, { status: 200, headers: type ? { 'Content-Type': type } : {} }));
+        }));
+      });
+    });
+  }
+
+  /* Fills this version's cache. Resolves when every file is stored and checked; rejects otherwise. One at a time. */
+  let building = null;
+  let whole = null;                                       // Promise<boolean>: is the cache complete?
+  function build() {
+    if (!building) {
+      building = caches.open(CACHE)
+        .then((cache) => Promise.all(Object.keys(BUILD.files).map((path) => store(cache, path)))
+          .then(() => cache.put(DONE_URL, new Response(BUILD.id, { headers: { 'Content-Type': 'text/plain' } }))))
+        .then(() => { building = null; whole = Promise.resolve(true); },
+          (e) => { building = null; throw e; });
+    }
+    return building;
+  }
+  function isWhole() {
+    if (!whole) whole = caches.open(CACHE).then((cache) => cache.match(DONE_URL)).then((hit) => !!hit).catch(() => false);
+    return whole;
+  }
+  function rebuild(ev) {
+    whole = null;
+    ev.waitUntil(build().catch(() => null));               // a failure here is tried again on a later request
+  }
+
+  function offlinePage() {
+    return new Response('<h1>CaliLog is offline</h1><p>Open it once while online so it can work offline.</p>',
+      { status: 503, headers: { 'Content-Type': 'text/html; charset=utf-8' } });
+  }
+
+  /* One file of the app: from this version's cache; from the network only while the cache is being rebuilt. */
+  function appFile(ev, path) {
+    return isWhole().then((ok) => {
+      if (!ok) { rebuild(ev); return fetch(ev.request); }
+      return caches.open(CACHE).then((cache) => cache.match(urlOf(path))).then((hit) => {
+        if (hit) return hit;
+        rebuild(ev);                                       // the cache was cleared behind our back
+        return fetch(ev.request);
+      });
+    }).catch((e) => {
+      if (ev.request.mode === 'navigate') return offlinePage();
+      throw e;
+    });
+  }
+
+  /* ------------------------------------------------------------------ fonts */
+
+  function font(ev) {
+    const req = ev.request;
+    return caches.open(FONT_CACHE).then((cache) => cache.match(req).then((hit) => {
+      const fresh = fetch(req).then((res) => {
+        // The stylesheet is asked for without CORS, so its answer cannot be inspected ("opaque"); the font files
+        // can. Either way a later good answer replaces whatever is stored.
+        if (res && (res.ok || res.type === 'opaque')) cache.put(req, res.clone()).catch(() => null);
+        return res;
+      });
+      if (!hit) return fresh;
+      ev.waitUntil(fresh.catch(() => null));
+      return hit;
+    }));
+  }
+
+  /* ------------------------------------------------------------------ events */
+
+  self.addEventListener('install', (ev) => {
+    // No skipWaiting here: a new version waits until the pages of the old one are gone, or until one asks for it.
+    if (CACHE) ev.waitUntil(build());
   });
 
-  self.addEventListener('activate', ev => {
+  self.addEventListener('activate', (ev) => {
     ev.waitUntil(
       caches.keys()
-        .then(keys => Promise.all(keys.filter(k => k.indexOf('calilog-') === 0 && k !== CACHE).map(k => caches.delete(k))))
+        .then((keys) => Promise.all(keys.filter((k) => k.indexOf(PREFIX) === 0 && k !== CACHE && k !== FONT_CACHE).map((k) => caches.delete(k))))
         .then(() => self.clients.claim())
     );
   });
 
-  /* Stores a start-page answer as the offline index.html, but only when it really is the app's page (it carries the
-     app's root element). An error page or a network's sign-in page answered with status 200 is never stored. */
-  const APP_MARK = 'id="app"';
-  function storeStartPage(res) {
-    const look = res.clone(), keep = res.clone();
-    return look.text()
-      .then(body => (body.indexOf(APP_MARK) >= 0 ? caches.open(CACHE).then(c => c.put(INDEX, keep)) : null))
-      .catch(() => null);
-  }
+  self.addEventListener('message', (ev) => {
+    if (ev.data && ev.data.type === 'calilog-activate') self.skipWaiting();
+  });
 
-  /* Only called for the start page (see isStartPage). */
-  function networkFirstPage(ev) {
-    const req = ev.request;
-    return fetch(req).then(res => {
-      if (res && res.ok && isHtml(res)) ev.waitUntil(storeStartPage(res));
-      return res;
-    }).catch(() => caches.open(CACHE).then(c => c.match(INDEX, { ignoreSearch: true }))
-      .then(hit => hit || new Response('<h1>CaliLog is offline</h1><p>Open it once while online so it can work offline.</p>',
-        { status: 503, headers: { 'Content-Type': 'text/html; charset=utf-8' } })));
-  }
-
-  function staleWhileRevalidate(ev) {
-    const req = ev.request;
-    return caches.open(CACHE).then(cache => cache.match(req).then(hit => {
-      const fresh = fetch(req).then(res => {
-        if (res && res.ok && res.type === 'basic') cache.put(req, res.clone()).catch(() => null);
-        return res;
-      });
-      if (hit) {
-        ev.waitUntil(fresh.catch(() => null));
-        return hit;
-      }
-      return fresh;
-    }));
-  }
-
-  function cacheFirst(req) {
-    return caches.open(CACHE).then(cache => cache.match(req).then(hit => hit || fetch(req).then(res => {
-      if (res && (res.ok || res.type === 'opaque')) cache.put(req, res.clone()).catch(() => null);
-      return res;
-    })));
-  }
-
-  self.addEventListener('fetch', ev => {
+  self.addEventListener('fetch', (ev) => {
     const req = ev.request;
     if (req.method !== 'GET') return;
     let url;
     try { url = new URL(req.url); } catch (e) { return; }
-    if (url.hostname === 'api.github.com') return;
-    if (req.mode === 'navigate' && isStartPage(url)) { ev.respondWith(networkFirstPage(ev)); return; }
-    if (FONT_HOSTS.indexOf(url.hostname) >= 0) { ev.respondWith(cacheFirst(req)); return; }
-    if (url.origin === self.location.origin) { ev.respondWith(staleWhileRevalidate(ev)); return; }
+    if (FONT_HOSTS.indexOf(url.hostname) >= 0) { ev.respondWith(font(ev)); return; }
+    if (!CACHE || url.origin !== self.location.origin || url.pathname.indexOf(SCOPE_PATH) !== 0) return;
+    let path;
+    try { path = decodeURIComponent(url.pathname.slice(SCOPE_PATH.length)); } catch (e) { return; }
+    if (path === '') path = 'index.html';                  // the folder address is the start page
+    if (!Object.prototype.hasOwnProperty.call(BUILD.files, path)) return;   // not a file of the app
+    ev.respondWith(appFile(ev, path));
   });
 })();

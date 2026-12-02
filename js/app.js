@@ -100,8 +100,9 @@
  *                                              calls it before re-rendering a screen / page and when a page closes.
  *
  * OVERLAYS
- *   CaliApp.toast(message, { error?, action?: { label, onTap } })   one at a time; hides after 2.5 s (5 s with
- *       an action such as Undo). Sits above the tab bar, the rest timer and any open sheet (z-index 150).
+ *   CaliApp.toast(message, { error?, action?: { label, onTap }, ms? })   one at a time; hides after 2.5 s (5 s with
+ *       an action such as Undo; ms sets another time). Sits above the tab bar, the rest timer and any open sheet
+ *       (z-index 150).
  *   CaliApp.sheet({ title?, sub?, body?, actions?, dismissible = true, onClose?, wide? }) -> handle
  *       body: a markup string / Raw (inserted as markup: escape it yourself), a Node, or function(bodyEl, handle).
  *       actions: [ { label, kind: 'primary' | 'plain' | 'danger', onTap(handle) } ]; onTap returning false (or a
@@ -897,7 +898,7 @@
       });
     }
     ui.toastRoot.appendChild(t);
-    toastTimer = setTimeout(hide, opts.action ? 5000 : 2500);
+    toastTimer = setTimeout(hide, opts.ms > 0 ? opts.ms : (opts.action ? 5000 : 2500));
   }
 
   /* ============================================================== sheets */
@@ -1585,10 +1586,44 @@
       l.href = 'manifest.json';
       doc.head.appendChild(l);
     }
-    if ('serviceWorker' in navigator) {
-      // updateViaCache 'none': the browser always asks the server for sw.js itself, never an old stored copy.
-      navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(e => console.warn('[CaliLog] service worker not registered', e));
+    if ('serviceWorker' in navigator) registerWorker(navigator.serviceWorker);
+  }
+  /* The service worker (sw.js) keeps one complete version of the app on the device. A newer version is downloaded in
+     the background and then WAITS: it takes over when the app is next opened after being closed, or at once when
+     "Reload" is pressed in the notice shown here. */
+  function registerWorker(sw) {
+    let asked = false;                       // this page pressed Reload
+    let had = !!sw.controller;               // a worker already controlled this page when it loaded
+    const reload = () => location.reload();
+    function offer(reg) {
+      if (!reg.waiting || !sw.controller) return;          // nothing is waiting, or this is the very first install
+      toast('A new version of CaliLog is ready.', {
+        ms: 15000,
+        action: { label: 'Reload', onTap: () => {
+          asked = true;
+          if (reg.waiting) reg.waiting.postMessage({ type: 'calilog-activate' }); else reload();
+        } }
+      });
     }
+    sw.addEventListener('controllerchange', () => {
+      if (asked) { reload(); return; }
+      if (had) toast('CaliLog was updated.', { ms: 15000, action: { label: 'Reload', onTap: reload } });   // another tab asked for it
+      had = true;
+    });
+    // updateViaCache 'none': the browser always asks the server for sw.js itself, never an old stored copy.
+    sw.register('sw.js', { updateViaCache: 'none' }).then(reg => {
+      offer(reg);                                          // one was downloaded earlier and is still waiting
+      reg.addEventListener('updatefound', () => {
+        const w = reg.installing;
+        if (w) w.addEventListener('statechange', () => { if (w.state === 'installed') offer(reg); });
+      });
+      let checked = Date.now();
+      doc.addEventListener('visibilitychange', () => {
+        if (doc.visibilityState !== 'visible') return;
+        offer(reg);
+        if (Date.now() - checked > 10 * 60 * 1000) { checked = Date.now(); reg.update().catch(() => { /* offline: try again next time */ }); }
+      });
+    }).catch(e => console.warn('[CaliLog] service worker not registered', e));
   }
 
   /* ============================================================== shared state, exercises and sessions */
