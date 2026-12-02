@@ -89,14 +89,20 @@
       { status: 503, headers: { 'Content-Type': 'text/html; charset=utf-8' } });
   }
 
-  /* One file of the app: from this version's cache; from the network only while the cache is being rebuilt. */
+  /* The server's present copy of one app file. 'no-cache' makes the browser ask the server instead of using a copy
+     it kept from an earlier visit: without it, an old start page could be combined with newer scripts. */
+  function fromServer(path) {
+    return fetch(urlOf(path), { cache: 'no-cache' });
+  }
+
+  /* One file of the app: from this version's cache; from the server only while the cache is being rebuilt. */
   function appFile(ev, path) {
     return isWhole().then((ok) => {
-      if (!ok) { rebuild(ev); return fetch(ev.request); }
+      if (!ok) { rebuild(ev); return fromServer(path); }
       return caches.open(CACHE).then((cache) => cache.match(urlOf(path))).then((hit) => {
         if (hit) return hit;
         rebuild(ev);                                       // the cache was cleared behind our back
-        return fetch(ev.request);
+        return fromServer(path);
       });
     }).catch((e) => {
       if (ev.request.mode === 'navigate') return offlinePage();

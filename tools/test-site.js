@@ -309,7 +309,11 @@ async function main() {
       ['eval', set('b-offline', 'offline=1')],
       ['goto', base], ['eval', snapshot('B-offline')],
       ['eval', set('b-online', 'offline=0')],
-      ['eval', `for (const n of await caches.keys()) await caches.delete(n); return { step: 'cache-cleared', left: (await caches.keys()).length };`],
+      ['eval', `
+        for (const n of await caches.keys()) await caches.delete(n);
+        let left = 0;                                   // stored app files that survived (an empty cache may be re-made at once)
+        for (const n of await caches.keys()) if (n !== 'calilog-fonts') left += (await (await caches.open(n)).keys()).length;
+        return { step: 'cache-cleared', left: left, names: await caches.keys() };`],
       ['goto', base], ['eval', ready('after-clearing')],
       ['eval', set('b-offline-2', 'offline=1')],
       ['goto', base], ['eval', snapshot('rebuilt-offline')],
