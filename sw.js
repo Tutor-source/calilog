@@ -130,8 +130,9 @@
   /* ------------------------------------------------------------------ events */
 
   self.addEventListener('install', (ev) => {
-    // No skipWaiting here: a new version waits until the pages of the old one are gone, or until one asks for it.
+    // No skipWaiting for a published version: it waits until the pages of the old one are gone, or until one asks.
     if (CACHE) ev.waitUntil(build());
+    else self.skipWaiting();                               // the local preview: replace whatever was there at once
   });
 
   self.addEventListener('activate', (ev) => {
