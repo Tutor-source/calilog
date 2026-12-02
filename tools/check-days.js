@@ -5,7 +5,8 @@
  * Run (phone, then desktop; --strict also fails the run on any console error):
  *   node tools/browser.js index.html --strict --eval tools/check-days.js
  *   node tools/browser.js index.html --strict --w 1280 --h 800 --eval tools/check-days.js
- * Every run uses a throw-away browser profile (empty storage).
+ * Every run uses a throw-away browser profile (empty storage). The store's clock (CaliStore._hooks.now) is set by the
+ * script, so "today" is Wednesday 2 December 2026 whenever this runs.
  *
  * Covers: Library "Add to today" on a move already planned creates no session and no week 1; Progress "Log this day"
  * shows that day and the first tick is saved to it; the old recipe (state.todayDate + go) re-renders through onShow;
@@ -20,6 +21,12 @@ const frames = () => new Promise(r => requestAnimationFrame(() => requestAnimati
 const todayScr = '.screen[data-screen="today"]';
 const topSheet = () => { const l = $$('.sheet-layer:not(.is-closing)'); return l[l.length - 1] || null; };
 await waitFor('[data-shell=tab].is-active', 5000);
+
+/* What these checks meet depends on the plan day "today" and the days before it have (on the mobility day there is no
+   exercise card to add, and the push day has the dip that section 4 adds as an extra). So the store's clock is set:
+   it starts at 09:00 on Wednesday 2 December 2026 and runs on from there, whenever this is run. */
+const clock0 = new Date(2026, 11, 2, 9, 0, 0).getTime(), real0 = Date.now();
+GS._hooks.now = () => clock0 + (Date.now() - real0);
 
 const T = A.today();
 const hasItems = d => { const h = GL.dayFor(GS.data.plans, d); return !!(h && h.day && Array.isArray(h.day.items) && h.day.items.some(i => i && i.exerciseId)); };

@@ -169,10 +169,11 @@
  *         the day planned for a date is then a different one. So when the match is missing or has nothing in it
  *         (CaliLogic.isEmpty), a session that this programme, or no plan day, already has on the date stays the
  *         date's session: the most recently updated one with something in it, else the match, else the most
- *         recently updated one of them. Neither logged sets nor numbers entered and not ticked yet leave Today that
- *         way, and no tick starts a second session; Today offers the session the plan now has ("Start that
- *         session", which opens it through todaySessionId until something is logged in it). A session of the other
- *         programme stays out, so switching programme still gives today a session of its own. If still nothing
+ *         recently updated one of them that holds an exercise. Neither logged sets nor numbers entered and not
+ *         ticked yet leave Today that way, and no tick starts a second session; Today offers the session the plan
+ *         now has ("Start that session", which opens it through todaySessionId until something is logged in it).
+ *         A session of the other programme stays out, so switching programme still gives today a session of its
+ *         own. If still nothing
  *         matched and the date is before today: the most recently updated live session on that date whatever its
  *         dayId (history stays reachable after the programme was switched). For today and future dates an unfinished
  *         plan session that follows the day now planned is first brought in step with the plan through
@@ -1437,6 +1438,7 @@
       if (r) r.textContent = 'Reset ' + progName(id) + ' to its default';
       const date = ref('started'), started = store.data.settings.startedOn || '';
       if (date.value !== started) date.value = started;     // (the field keeps the focus after a date was picked)
+      ref('sound').checked = store.data.settings.restSound !== false;
       weekLine();
       firstDayUi();
     };
@@ -1846,7 +1848,8 @@
       const prog = logic.programme(plans);
       if (prog && prog.schedule === 'weekly') {
         const mine = list.filter(s => s.dayId == null || (prog.id != null && s.programmeId === prog.id));
-        found = newestSession(mine.filter(s => !logic.isEmpty(s))) || found || newestSession(mine);
+        /* "any other" must at least hold an exercise: an extra session begun and left without one has nothing to keep */
+        found = newestSession(mine.filter(s => !logic.isEmpty(s))) || found || newestSession(mine.filter(s => Array.isArray(s.items) && s.items.length > 0));
       }
     }
     if (!found && !future) found = newestSession(list);

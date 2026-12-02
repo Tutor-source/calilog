@@ -1241,6 +1241,15 @@ test('25 a window that stays open and in view looks again when it gets the focus
   a.fire('focus');
   await env.clock.advance(1000);
   check(env.server.count('GET', null, 'A') === 1 && env.server.count('PUT', null, 'A') === 0, 'after a minute it looks once (one listing, nothing else)', env.server.trace('A'));
+  // a failing GitHub does not get one request per click into the window
+  env.server.failStatus = 500;
+  await env.clock.advance(120000);
+  env.server.reset();
+  for (let i = 0; i < 20; i++) { a.fire('focus'); await env.clock.advance(2000); }
+  const failing = env.server.log.filter((r) => r.dev === 'A').length;
+  check(failing >= 1 && failing <= 3, 'while GitHub is failing, twenty clicks into the window in 40 seconds make one look (and the timed retry), not twenty', failing);
+  env.server.failStatus = 0;
+  await env.clock.advance(600000);
   // offline or without a connection to GitHub the focus does nothing
   a.offline(true);
   env.server.reset();

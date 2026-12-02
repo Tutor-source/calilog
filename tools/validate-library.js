@@ -838,7 +838,7 @@ function validate(loaded) {
 
   check('programmes and routines: no text names a weekday (the week can start on any day, see CaliLogic.setFirstDay)', fail => {
     const DAY = /\b(mon|tues|wednes|thurs|fri|satur|sun)days?\b|\bweekend/i;
-    const SHORT = /\b(Mon|Tues?|Wed|Thur?s?|Fri|Sat|Sun)\b/;         // "than on Tue." (as written, so "sat down" is fine)
+    const SHORT = /\b(Mon|Tues?|Weds?|Thur?s?|Fri|Sat|Sun)\b/;        // "than on Tue." (as written, so "sat down" is fine)
     allStrings({ PROGRAMMES: lib.PROGRAMMES, ROUTINES: lib.ROUTINES }, '', []).forEach(([where, s]) => {
       if (/\.(id|slot)$/.test(where)) return;                     // 'home-mon' and 'home-mon-3' are names, not text
       if (DAY.test(s) || SHORT.test(s)) fail(where + ' names a weekday, which is wrong once the week is moved: ' + s);

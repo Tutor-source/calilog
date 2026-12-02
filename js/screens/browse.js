@@ -82,7 +82,13 @@
     return [e.name].concat(e.muscles || [], eq, eq.map(eqLabel)).join(' ').toLowerCase();
   }
   function goTo(id) { if (A.isDesktop()) A.replace('exercise', id); else A.open('exercise', id); }
-  function openToday() { A.showDay(null); }
+  /* "Open Today" after "Add to today". When Today was showing one particular session of today (opened with "Edit this
+     session" or "Start that session"), the exercise went into that one, so that one is opened again. */
+  function openToday() {
+    const id = A.state.todaySessionId;
+    const s = id ? S().get('sessions', id) : null;
+    A.showDay(null, s && s.date === A.today() ? id : null);
+  }
   function cleanName(s) { return String(s || '').replace(/\s+/g, ' ').trim(); }
   function nameError(name, selfId) {
     if (!name) return 'Give it a name first.';

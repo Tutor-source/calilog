@@ -138,7 +138,8 @@
  *   Pending files survive reloads (calilog_pending) and init() resumes them. When the page is hidden or being
  *   closed the store flushes at once (small bodies use fetch keepalive). Becoming visible, and the window getting
  *   the focus back (a window left open and in view never becomes "visible" again, and would go on working with
- *   what it read hours ago), pull again when the last pull is older than hooks.pullMinGapMs (60 s). Changes saved
+ *   what it read hours ago), pull again when the last pull is older than hooks.pullMinGapMs (60 s); the focus
+ *   does so at most once in that time even while GitHub is failing. Changes saved
  *   by another tab of the app (storage event) are merged into memory and announced with 'change'.
  *
  * TEST SEAM:  CaliStore._hooks  (plain object, read on every use, so tests can replace members at any time)
@@ -1081,6 +1082,16 @@
     if (retryTimer !== null) { hooks.clearTimeout(retryTimer); retryTimer = null; }
     if (force || needPull || lastPullAt === null || hooks.now() - lastPullAt >= hooks.pullMinGapMs) pull(); else flush();
   }
+  /* The window got the focus back. Unlike "visible again" that happens with every click into the window, so it wakes
+     the store at most once in hooks.pullMinGapMs, whether or not the last look succeeded: a GitHub that is failing
+     or asking to slow down must not get one request per click. */
+  let lastFocusAt = null;
+  function onFocus() {
+    const now = hooks.now();
+    if (lastFocusAt !== null && now >= lastFocusAt && now - lastFocusAt < hooks.pullMinGapMs) return;
+    lastFocusAt = now;
+    wake(false);
+  }
   function onStorage(ev) {          // another tab of the app saved something
     try {
       if (!ev || typeof ev.key !== 'string' || ev.key.indexOf(PREFIX) !== 0) return;
@@ -1112,7 +1123,7 @@
       if (typeof root.addEventListener === 'function') {
         root.addEventListener('online', () => wake(true));
         root.addEventListener('offline', () => emitSync());
-        root.addEventListener('focus', () => wake(false));
+        root.addEventListener('focus', onFocus);
         root.addEventListener('pagehide', () => { flush(); });
         root.addEventListener('storage', onStorage);
       }

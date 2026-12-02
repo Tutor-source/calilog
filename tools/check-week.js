@@ -5,7 +5,7 @@
  * Run:
  *   node tools/browser.js index.html --strict --eval tools/check-week.js
  * Every run uses a throw-away browser profile (empty storage). The store's clock (CaliStore._hooks.now) is set by
- * the script, so "today" is Wednesday 2, then Sunday 6, then Tuesday 8 December 2026 whenever this runs.
+ * the script, so "today" is Wednesday 2, then Sunday 6, Tuesday 8 and Sunday 13 December 2026 whenever this runs.
  *
  * Covers: Today follows a move at once, behind the open Settings sheet; opening Settings asks the sync store to
  * look at the other device first, and the open sheet follows a plan or start date that arrives from it; the two
@@ -15,7 +15,9 @@
  * entered but nothing ticked keeps the day as well (also when the move arrives from the other device), but does not
  * take the day back from what was logged since when the week is moved back; an extra session logged on a former
  * rest day stays, is shown as an extra session, and "Start that session" begins the planned one beside it (one
- * session per plan day, and it only becomes today's once something is ticked in it); an earlier date keeps this
+ * session per plan day and date, and it only becomes today's once something is ticked in it; Library "Add to
+ * today" and its "Open Today" stay with it; the offer is for today only, not on a rest day, and not while a session
+ * is opened on purpose); an extra session left without an exercise gives way to the plan; an earlier date keeps this
  * programme's session although a newer one of the
  * other programme exists, and the week strip measures it against its own plan day; Settings opens with a damaged
  * plan and Reset repairs the row without reopening; the note about the plan start date comes and goes; what
@@ -130,7 +132,8 @@ ok('started_session_stays', planDay(WED).id !== s1.dayId && found(WED) === s1.id
   !!$(todayScr + ' [data-action="done"][aria-pressed="true"]'), [planDay(WED).id, found(WED), heading()]);
 ok('plan_of_today_offered', !!offer() && offerText().indexOf(movedTitle) >= 0, offerText());
 const note = () => ref('firstdaynote');
-ok('startdate_note_shown', GS.data.settings.startedOn === WED && !note().hidden && /Wednesday/.test(note().textContent) && /Sunday/.test(note().textContent),
+ok('startdate_note_shown', GS.data.settings.startedOn === WED && !note().hidden && note().textContent ===
+  'Your plan start date is a Wednesday, but the first session is on Sunday. Make them match (set the start date to a Sunday, or choose Wed here) and each week of your plan begins with its first session.',
   [GS.data.settings.startedOn, note().textContent]);
 await closeSheets();
 ok('tick_2', await tick());
@@ -152,9 +155,11 @@ ok('startdate_note_back', !note().hidden && /Sunday/.test(note().textContent) &&
 await press(0);
 ok('startdate_note_gone_again', note().hidden, note().textContent);
 // the other device sets another start date while this sheet is open: the date, its line and the note follow
-await outside('settings', s => { s.startedOn = '2026-12-07'; });
+const soundWas = ref('sound').checked;
+await outside('settings', s => { s.startedOn = '2026-12-07'; s.restSound = false; });
 ok('startdate_follows_the_other_device', ref('started').value === '2026-12-07' && text(ref('weekline')) === 'Your plan starts on Monday 7 December.' &&
   !note().hidden && /Monday/.test(note().textContent), [ref('started').value, text(ref('weekline')), note().textContent]);
+ok('sound_switch_follows_the_other_device', soundWas === true && ref('sound').checked === false, [soundWas, ref('sound').checked]);
 later(); type('.sheet [data-ref="started"]', SUN); await sleep(300);
 ok('startdate_sunday_again', GS.data.settings.startedOn === SUN && note().hidden, [GS.data.settings.startedOn, note().textContent]);
 await closeSheets();
@@ -194,6 +199,14 @@ later(); click(offer()); await sleep(350);
 const s2 = on(WED).find(s => s.id !== s1.id);
 ok('plan_of_today_started', on(WED).length === 2 && !!s2 && s2.dayId === planDay(WED).id && found(WED) === s2.id && heading() === movedTitle && !offer(),
   [on(WED).map(s => [s.dayId, logged(s)]), heading()]);
+// of two sessions with nothing logged, the one of the planned day is today's, also when the other was saved last
+const older = GS.get('sessions', s1.id);
+older.items[0].sets[0].value = 9;
+later(); A.session.save(older);
+click(todayScr + ' [data-action="date"][data-date="' + WED + '"]'); await sleep(300);     // today in the week strip: nothing is opened on purpose any more
+ok('planned_session_first_among_unlogged', A.state.todaySessionId === null && GL.isEmpty(GS.get('sessions', s1.id)) && !!s2 && GL.isEmpty(GS.get('sessions', s2.id)) &&
+  GS.get('sessions', s1.id).updatedAt > GS.get('sessions', s2.id).updatedAt && found(WED) === s2.id && heading() === movedTitle,
+  [A.state.todaySessionId, on(WED).map(s => [s.dayId, s.updatedAt]), found(WED) === s1.id ? 'the earlier one' : found(WED)]);
 ok('tick_3', await tick());
 A.showDay(null); await sleep(300);
 ok('new_day_logged', on(WED).length === 2 && !!s2 && logged(GS.get('sessions', s2.id)) === 1 && found(WED) === s2.id && heading() === movedTitle,
@@ -231,14 +244,39 @@ await closeSheets();
 const sunTitle = planTitle(SUN);                 // Skill A
 ok('extra_shown_as_extra', heading() === 'Extra session' && text(todayScr + ' .today-sub2').indexOf(sunTitle) < 0 && !!offer() && offerText().indexOf(sunTitle) >= 0,
   [heading(), text(todayScr + ' .today-sub2'), offerText()]);
+// (the same plan day was begun a week earlier and left empty: that one belongs to its own date and is not taken up)
+const weekAgo = '2026-11-29';
+const stale = GL.newSession({ id: GS.uid('s'), date: weekAgo, programme: plans().programmes.home, day: planDay(SUN), now: clock - 86400000 });
+A.session.save(stale);
+// a session of another date left opened (the app stayed open over midnight) does not hide the offer
+A.state.todaySessionId = s1.id; A.refresh(); await sleep(300);
+ok('offer_despite_a_session_opened_on_another_date', found(SUN) === extra.id && !!offer(), [A.state.todaySessionId, found(SUN)]);
+A.state.todaySessionId = null; A.refresh(); await sleep(300);
 later(); click(offer()); await sleep(350);
 const y = on(SUN).find(s => s.dayId === planDay(SUN).id);
-ok('plan_session_started', on(SUN).length === 2 && !!y && logged(y) === 0 && found(SUN) === y.id && heading() === sunTitle && !offer(),
-  [on(SUN).map(s => [s.dayId, logged(s)]), heading()]);
+ok('plan_session_started', on(SUN).length === 2 && !!y && y.id !== stale.id && on(weekAgo).length === 1 && logged(y) === 0 && found(SUN) === y.id && heading() === sunTitle && !offer(),
+  [on(SUN).map(s => [s.dayId, logged(s)]), on(weekAgo).length, heading()]);
 A.showDay(null); await sleep(300);               // left before anything was ticked in it: what was logged is on Today again
 ok('plan_session_not_begun_gives_way', !!extra && found(SUN) === extra.id && !!offer(), [found(SUN) === (y && y.id) ? 'the empty one' : found(SUN)]);
+// a session opened on purpose ("Edit this session") is not interrupted by the offer; today in the week strip ends that
+A.showDay(null, extra.id); await sleep(300);
+ok('no_offer_while_a_session_is_opened_on_purpose', A.state.todaySessionId === extra.id && found(SUN) === extra.id && !offer(), [A.state.todaySessionId, !!offer()]);
+click(todayScr + ' [data-action="date"][data-date="' + SUN + '"]'); await sleep(300);
+ok('offer_back_after_today_in_the_strip', A.state.todaySessionId === null && found(SUN) === extra.id && !!offer(), [A.state.todaySessionId, !!offer()]);
 later(); click(offer()); await sleep(350);
 ok('plan_session_taken_up_again', on(SUN).length === 2 && !!y && found(SUN) === y.id, on(SUN).map(s => [s.dayId, logged(s)]));
+// Library "Add to today" goes into the session that was started, and its "Open Today" shows that session again
+const extraNow = GS.get('sessions', extra.id), yNow = GS.get('sessions', y.id);
+const has = (s, id) => (s.items || []).some(it => it && it.exerciseId === id);
+const addEx = A.exercises().find(e => e.kind === 'work' && !has(extraNow, e.id) && !has(yNow, e.id));
+A.go('library'); await sleep(150);
+A.open('exercise', addEx.id); await sleep(250);
+later(); click('.detail-page:not([hidden]) [data-action="today"]'); await sleep(300);
+const openBtn = $('.toast-action');
+if (openBtn) { click(openBtn); await sleep(350); }
+if (typeof A.closeDetail === 'function') { A.closeDetail(); await sleep(150); }
+ok('library_add_stays_with_the_started_session', !!openBtn && has(GS.get('sessions', y.id), addEx.id) && !has(GS.get('sessions', extra.id), addEx.id) &&
+  location.hash === '#/today' && found(SUN) === y.id && heading() === sunTitle, [addEx.id, location.hash, found(SUN) === extra.id ? 'the earlier session' : found(SUN), heading()]);
 ok('tick_plan', await tick());
 A.showDay(null); await sleep(300);
 ok('plan_session_is_todays_once_begun', !!y && found(SUN) === y.id && logged(GS.get('sessions', y.id)) === 1 && logged(GS.get('sessions', extra.id)) === 1 &&
@@ -262,6 +300,9 @@ ok('earlier_day_keeps_its_session', !!planDay(TUE) && planDay(TUE).id !== 'home-
 A.showDay(null); await sleep(300);
 const cell = $(todayScr + ' .today-day[data-date="' + TUE + '"]');
 ok('strip_measures_own_day', !!cell && hx.finishedAt == null && cell.classList.contains('st-done'), cell && cell.className);
+A.showDay(TUE); await sleep(300);                // looking at that earlier date: its session, and no offer (only today has one)
+ok('no_offer_on_an_earlier_date', A.state.todayDate === TUE && found(TUE) === hx.id && heading() === hx.title && !offer(), [A.state.todayDate, heading(), !!offer()]);
+A.showDay(null); await sleep(300);
 
 // 10. on the start date Progress counts week 1
 A.go('progress'); A.refresh(); await sleep(300);
@@ -282,6 +323,25 @@ ok('prepared_session_survives_a_move_from_the_other_device', !!p1 && planDay(TUE
   !!offer() && offerText().indexOf(planTitle(TUE2)) >= 0, [planDay(TUE2).id, found(TUE2), heading(), offerText()]);
 ok('tick_5', await tick());
 ok('and_the_tick_goes_into_it', on(TUE2).length === 1 && !!p1 && found(TUE2) === p1.id && logged(on(TUE2)[0]) === 1, on(TUE2).map(s => [s.dayId, logged(s)]));
+
+// 11b. a rest day (the week starts on Monday again, so Sunday 13 December). An extra session begun and left without
+//      an exercise has nothing to keep: when the date gets a training day the plan is shown, and it is back when the
+//      date is a rest day again. A session of a training day on a rest day stays, and there is nothing to offer.
+clock = new Date(2026, 11, 13, 9, 0, 0).getTime();
+const SUN2 = '2026-12-13';
+A.showDay(null); await sleep(300);
+later(); click(todayScr + ' [data-action="logAnyway"]'); await sleep(300);
+const bare = on(SUN2)[0];
+ok('bare_extra_session', A.today() === SUN2 && planDay(SUN2).items.length === 0 && on(SUN2).length === 1 && !!bare && bare.dayId == null && bare.items.length === 0 &&
+  found(SUN2) === bare.id && heading() === 'Extra session', [A.today(), on(SUN2).length, heading()]);
+await outside('plans', p => { GL.setFirstDay(p, 'home', 0); });
+ok('bare_extra_session_gives_way_to_the_plan', planDay(SUN2).items.length > 0 && found(SUN2) === null && heading() === planTitle(SUN2) && !offer(), [found(SUN2), heading()]);
+await outside('plans', p => { GL.setFirstDay(p, 'home', 1); });
+ok('bare_extra_session_back_on_the_rest_day', planDay(SUN2).items.length === 0 && !!bare && found(SUN2) === bare.id, [found(SUN2), heading()]);
+const rs = GL.newSession({ id: GS.uid('s'), date: SUN2, programme: plans().programmes.home, day: plans().programmes.home.days.find(d => d.id === 'home-sat'), now: clock });
+rs.items[0].sets[0] = { value: 5, rir: 2, done: true };
+later(); A.session.save(rs); A.showDay(null); await sleep(300);
+ok('no_offer_on_a_rest_day', found(SUN2) === rs.id && heading() === rs.title && !offer(), [found(SUN2) === (bare && bare.id) ? 'the bare extra session' : found(SUN2), heading(), !!offer()]);
 
 // 12. a start date that is not a date (a hand-edited backup) reads as "not set", in Settings and on Progress
 GS.data.settings.startedOn = 'garbage';
