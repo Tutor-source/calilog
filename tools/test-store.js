@@ -1209,6 +1209,47 @@ test('24 values that could corrupt or freeze sync: __proto__ keys and wild updat
   check(d.S.get('sessions', 'ls').updatedAt > dBefore, 'and a record loaded that way can still be stamped higher');
 });
 
+test('25 a window that stays open and in view looks again when it gets the focus back', async (env) => {
+  const a = await boot(env, 'A'), b = await boot(env, 'B');
+  await env.clock.advance(3 * 3600000);                     // A's window is left open and visible for three hours
+  b.S.data.plans.active = 'gym';                            // meanwhile the other device changes the plan
+  b.S.save('plans');
+  await env.clock.drive(b.S.flush());
+  env.server.reset();
+  await env.clock.advance(3600000);
+  check(a.S.data.plans.active !== 'gym' && env.server.count('GET', null, 'A') === 0, 'nothing tells a window that stays visible to look again', env.server.trace('A'));
+  a.fire('focus');
+  await env.clock.advance(1000);
+  check(a.S.data.plans.active === 'gym' && a.changes.some((c) => c.source === 'remote' && c.keys.indexOf('plans') >= 0), 'the focus coming back fetches what the other device changed', env.server.trace('A'));
+  check(env.server.count('PUT', null, 'A') === 0 && a.S.status().pending === 0, 'and writes nothing', env.server.trace('A'));
+  // an edit made now builds on the fetched plan, so it cannot put the old one back
+  a.S.data.plans.libVersion = 7;
+  a.S.save('plans');
+  await env.clock.drive(a.S.flush());
+  await env.clock.drive(b.S.pull());
+  check(b.S.data.plans.active === 'gym' && b.S.data.plans.libVersion === 7, 'an edit made after that keeps the other device\'s change', [b.S.data.plans.active, b.S.data.plans.libVersion]);
+  // not more often than once a minute, however often the focus moves
+  env.server.reset();
+  a.fire('focus');
+  a.fire('focus');
+  await env.clock.advance(30000);
+  a.fire('focus');
+  await env.clock.advance(1000);
+  check(env.server.log.filter((r) => r.dev === 'A').length === 0, 'within a minute of the last look the focus sends nothing', env.server.trace('A'));
+  await env.clock.advance(60000);
+  a.fire('focus');
+  a.fire('focus');
+  await env.clock.advance(1000);
+  check(env.server.count('GET', null, 'A') === 1 && env.server.count('PUT', null, 'A') === 0, 'after a minute it looks once (one listing, nothing else)', env.server.trace('A'));
+  // offline or without a connection to GitHub the focus does nothing
+  a.offline(true);
+  env.server.reset();
+  await env.clock.advance(120000);
+  a.fire('focus');
+  await env.clock.advance(1000);
+  check(env.server.log.length === 0, 'offline: nothing is sent');
+});
+
 (async () => {
   const only = process.argv[2];
   const watchdog = setTimeout(() => { console.log('FAIL the test run hung (60 s)'); process.exit(1); }, 60000);
