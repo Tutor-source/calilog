@@ -1,0 +1,735 @@
+<!doctype html>
+<!--
+  tools/contact-sheet.html — CaliLog pose contact sheet (a tool for LOOKING at exercise poses)
+
+  A static page: it loads js/figure-core.js, then the pose scripts you name (each calls
+  CaliFigureCore.register(...)), then draws one row per exercise: a label column (id, duration, flags, and
+  the exercise's lint findings in red / amber) followed by one cell per loop sample. Agents screenshot it
+  with tools/browser.js and read the PNG. Everything is drawn synchronously while the page parses, so the
+  window "load" event means the sheet is complete; <html data-ready="1"> is set when drawing has finished.
+  Script-loading problems and thrown errors are shown in a red box at the top. No external resources.
+
+  QUERY PARAMETERS
+    poses=<comma-separated script paths>   pose files to load. Paths are relative to the PROJECT ROOT (the
+                                           parent of tools/), e.g. js/poses/reference.js, or absolute
+                                           (D:/dir/file.js, C:\dir\file.js or file:///...).
+                                           Served over http(s), only scripts from the same site are loaded.
+                                           Default: js/poses/reference.js
+    fig=<script path>                      optional renderer script that defines window.CaliFigure. When it
+                                           has still(), cells are drawn with CaliFigure.still(id, { at: t })
+                                           (a string of inline SVG markup); otherwise, and without fig, the
+                                           page's own built-in wireframe is used.
+    ids=a,b,c                              which exercises (default: every registered id, sorted)
+    samples=5                              evenly spaced loop positions per exercise (t = 0, 1/n, 2/n ...).
+                                           samples=frames shows every key frame's own pose at its own "at".
+    t=0,0.25,0.6                           explicit loop positions instead of samples
+    cell=230                               cell size in px: the longer side of each cell; cells take the
+                                           aspect ratio of the exercise's view, so nothing is letterboxed.
+    theme=night|dawn                       page theme (default night)
+    debug=1                                overlay a 10-unit grid (stronger lines and axis numbers every 50
+                                           units, the lines x = 0 and y = 0 in blue) and joint dots with tiny
+                                           labels (hip, chest, sh, el, hand, knee, ank, toe) in figure
+                                           coordinates; a red cross marks an IK target the limb cannot reach.
+                                           Far-side joints are hollow and only labelled where they differ
+                                           from the near side. Works on top of either drawing mode.
+    debug=2                                the same, plus the joint coordinates as text under every cell
+    thumbs=1                               instead of the sample grid, show per exercise a strip of small
+                                           stills at 40, 56 and 96 px (at the exercise's "still" position;
+                                           renderer mode calls CaliFigure.still(id, { thumb: true })), to
+                                           judge legibility at list size.
+
+  WHAT A ROW SHOWS
+    Label column: id; duration, number of frames, "hold" / "flip" flags, still position; focus; props; the
+    view box; then every lint finding (E = error in red, W = warning in amber) or "lint clean".
+    Cells: one per sample, all sharing the exercise's view (explicit view or bounds()) so nothing jumps
+    between samples. Under each cell: its t (or frame number and "at") and the phase label in force there.
+    The built-in wireframe draws the floor line, every prop as a simple shape, guides, far limbs dashed and
+    lighter, near limbs solid, the curved torso, the head circle with a tick on the side it faces, feet
+    (ankle, heel, toe) and hands (grip point to tip). "flip: true" exercises are drawn mirrored, the way
+    the app will show them; the debug grid numbers then run right-to-left.
+
+  DEBUG OVERLAY ON A RENDERER (fig=...)
+    The overlay is positioned from the renderer's own <svg>: it assumes the still's root svg has a viewBox
+    in FIGURE UNITS with y negated (viewBox="x -(y+h) w h" for a view { x, y, w, h }) and that flip mirrors
+    about the vertical centre line of that viewBox. A note appears in the label column when the viewBox is
+    not the exercise's view.
+
+  TYPICAL COMMANDS  (Git Bash: always write paths as D:/..., never starting with "/")
+    node tools/browser.js "tools/contact-sheet.html?poses=js/poses/reference.js&ids=push-up,pull-up&samples=5&debug=1" --w 1400 --h 900 --full out.png
+    ...&samples=frames&debug=2&cell=300      every key frame, big, with coordinates
+    ...&theme=dawn                           the light theme
+    ...&thumbs=1                             list-size stills
+    ...&fig=js/figure.js&debug=1             a renderer's stills with the joint overlay on top
+    ...?poses=js/poses/press.js,js/poses/pull.js     several pose files at once
+    Add  --strict  to make the browser tool exit with code 2 if the page logged an error, and
+    --js "return CaliSheet.result"  to get { ids, problems, lint, mode } as JSON for scripted checks.
+    Keep screenshots you want to read under about 1500 x 1500 px: use ids=... to split big sheets.
+-->
+<html lang="en" data-theme="night">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CaliLog pose contact sheet</title>
+<style>
+  /* the app's real colour tokens */
+  :root{--accent:#c8ff47;--accent-d:rgba(200,255,71,0.12);--teal:#2de89c;--gym:#ff6040;--mixed:#f5a623;--blue:#4da6ff;--purple:#9b7fe8;--red:#ff4e4e;--orange:#f0a044;--rest:#6c7a99;--bg:#06070d;--s1:#0c0e18;--s2:#10131e;--s3:#171c29;--s4:#1f2436;--text:#dde5f8;--t2:#7a88a8;--t3:#384060;--border:rgba(255,255,255,0.06)}
+  [data-theme="dawn"]{--accent:#e8720a;--accent-d:rgba(232,114,10,0.10);--teal:#1a9e6e;--gym:#d94f2e;--mixed:#c8850a;--blue:#2a80d0;--purple:#7254c8;--red:#d63030;--orange:#c8780a;--rest:#9a8a72;--bg:#faf6f0;--s1:#f3ede4;--s2:#ebe3d8;--s3:#dfd5c6;--s4:#cfc3b0;--text:#1c1510;--t2:#7a6858;--t3:#b0a090;--border:rgba(0,0,0,0.08)}
+  /* figure variables (renderers read these with fallbacks) */
+  :root{--fig-body:var(--text);--fig-far:var(--t2);--fig-prop:#56628a;--fig-floor:#465177;--fig-focus:var(--accent);--fig-guide:var(--t2)}
+  [data-theme="dawn"]{--fig-body:var(--text);--fig-far:#8f7c6a;--fig-prop:#9d8b78;--fig-floor:#a89684;--fig-focus:var(--accent);--fig-guide:var(--t2)}
+
+  *{box-sizing:border-box}
+  html{background:var(--bg)}
+  body{margin:0;padding:10px 10px 12px;background:var(--bg);color:var(--text);font:12px/1.35 "Segoe UI",system-ui,-apple-system,Roboto,Arial,sans-serif}
+  #problems{margin:0 0 10px;padding:8px 10px;border:1px solid var(--red);border-radius:6px;background:rgba(255,78,78,0.10);color:var(--red);font:12px/1.45 Consolas,"Cascadia Mono",Menlo,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+  #problems[hidden]{display:none}
+  #problems div+div{margin-top:4px}
+  #info{margin:0 0 6px;color:var(--t2);font-size:11px;overflow-wrap:anywhere}
+  #info b{color:var(--text);font-weight:600}
+  #info .e{color:var(--red)} #info .w{color:var(--orange)} #info .ok{color:var(--teal)}
+
+  .row{display:flex;gap:10px;padding:9px 0;border-top:1px solid var(--border)}
+  .lab{flex:0 0 184px;width:184px;min-width:0}
+  .id{font:600 13px/1.25 Consolas,"Cascadia Mono",Menlo,monospace;color:var(--text);overflow-wrap:anywhere}
+  .meta{margin-top:3px;color:var(--t2);font-size:11px;overflow-wrap:anywhere}
+  .meta b{color:var(--text);font-weight:600}
+  .lint{margin-top:6px;font-size:10.5px;line-height:1.32;overflow-wrap:anywhere}
+  .lint div{margin-top:3px;padding-left:13px;text-indent:-13px}
+  .lint .e{color:var(--red)} .lint .w{color:var(--orange)} .lint .ok{color:var(--teal);padding-left:0;text-indent:0}
+  .lint .n{color:var(--blue)}
+  .cells{display:flex;flex-wrap:wrap;align-items:flex-start;gap:10px 6px;flex:1 1 auto;min-width:0}
+  .cell{flex:0 0 auto;min-width:0}
+  .draw{--cellbg:var(--s1);position:relative;overflow:hidden;border-radius:6px;background:var(--cellbg);box-shadow:inset 0 0 0 1px var(--border)}
+  .draw>svg{display:block;width:100%;height:100%}
+  .draw>svg.ov{position:absolute;left:0;top:0;pointer-events:none}
+  .draw .bad{padding:6px;color:var(--red);font:10px/1.3 Consolas,monospace;overflow-wrap:anywhere}
+  .cap{margin-top:3px;color:var(--t2);font-size:10.5px;line-height:1.3;overflow-wrap:anywhere}
+  .cap b{color:var(--text);font:600 10.5px/1.3 Consolas,"Cascadia Mono",Menlo,monospace}
+  .cap .ph{color:var(--text)}
+  .xy{margin-top:2px;color:var(--t2);font:9.5px/1.3 Consolas,"Cascadia Mono",Menlo,monospace;white-space:pre-wrap}
+  .xy b{color:var(--text);font-weight:400}
+
+  #sheet.thumbs{display:grid;grid-template-columns:repeat(auto-fill,minmax(236px,1fr));gap:8px}
+  .card{padding:8px;border-radius:8px;background:var(--s1);box-shadow:inset 0 0 0 1px var(--border);min-width:0}
+  .strip{display:flex;align-items:flex-end;gap:8px}
+  .strip .draw{--cellbg:var(--s2);border-radius:8px;flex:0 0 auto}
+  .card .id{margin-top:6px;font-size:11.5px}
+  .card .meta{margin-top:1px;font-size:10px}
+
+  /* built-in wireframe */
+  .wf{fill:none;stroke-linecap:round;stroke-linejoin:round}
+  .wf .floor{stroke:var(--fig-floor);stroke-width:1.5px}
+  .wf .near{stroke:var(--fig-body);stroke-width:calc(2.6px*var(--k))}
+  .wf .far{stroke:var(--fig-far);stroke-width:calc(1.9px*var(--k));stroke-dasharray:calc(4.5px*var(--k)) calc(3.5px*var(--k))}
+  .wf .torso{stroke:var(--fig-body);stroke-width:calc(3.6px*var(--k))}
+  .wf .link{stroke:var(--fig-body);stroke-width:calc(1.6px*var(--k))}
+  .wf .head{stroke:var(--fig-body);stroke-width:calc(2.3px*var(--k));fill:var(--cellbg)}
+  .wf .jn{fill:var(--fig-body);stroke:none}
+  .wf .jf{fill:var(--fig-far);stroke:none}
+  .wf .prop{stroke:var(--fig-prop);stroke-width:calc(2.4px*var(--k))}
+  .wf .propthin{stroke:var(--fig-prop);stroke-width:calc(1.5px*var(--k))}
+  .wf .propfill{fill:var(--fig-prop);fill-opacity:.24;stroke:var(--fig-prop);stroke-width:calc(1.4px*var(--k))}
+  .wf .guide{stroke:var(--fig-guide);stroke-width:1px;stroke-dasharray:3 3}
+  .wf .ghead{fill:var(--fig-guide);stroke:none}
+  .wf text{fill:var(--fig-guide);font:10px "Segoe UI",system-ui,Arial,sans-serif;paint-order:stroke;stroke:var(--cellbg);stroke-width:3px;stroke-linejoin:round}
+
+  /* debug overlay */
+  .ov{fill:none}
+  .ov .g1{stroke:var(--t2);stroke-opacity:.14;stroke-width:1px}
+  .ov .g5{stroke:var(--t2);stroke-opacity:.42;stroke-width:1px}
+  .ov .g0{stroke:var(--blue);stroke-opacity:.75;stroke-width:1px}
+  .ov text{font:9px Consolas,"Cascadia Mono",Menlo,monospace;paint-order:stroke;stroke:var(--cellbg);stroke-width:2.6px;stroke-linejoin:round}
+  .ov .num{fill:var(--t2)}
+  .ov .num0{fill:var(--blue)}
+  .ov .jl{fill:var(--text)}
+  .ov .jlf{fill:var(--t2)}
+  .ov .dn{fill:var(--gym);stroke:var(--cellbg);stroke-width:1px}
+  .ov .df{fill:var(--cellbg);stroke:var(--blue);stroke-width:1.3px}
+  .ov .miss{stroke:var(--red);stroke-width:1.6px}
+  .ov .missl{stroke:var(--red);stroke-width:1px;stroke-dasharray:2 2}
+</style>
+</head>
+<body>
+<div id="problems" hidden></div>
+<div id="info"></div>
+<div id="sheet"></div>
+
+<script>
+/* 1. Boot: problem box, error capture, query parameters, theme. */
+(function () {
+  'use strict';
+  var S = window.CaliSheet = { problems: [], scripts: [], current: -1, result: null };
+  var box = document.getElementById('problems');
+
+  S.problem = function (msg) {
+    S.problems.push(String(msg));
+    var d = document.createElement('div');
+    d.textContent = String(msg);
+    box.appendChild(d);
+    box.hidden = false;
+  };
+  S.short = function (url) {
+    var s = String(url || '');
+    try { s = decodeURI(s); } catch (e) { /* keep */ }
+    var root = decodeURI(new URL('../', location.href).href);
+    if (s.indexOf(root) === 0) return s.slice(root.length);
+    return s.replace(/^file:\/\/\//, '');
+  };
+
+  // Resource errors do not bubble, so listen in the capture phase; this also sees thrown errors.
+  window.addEventListener('error', function (e) {
+    var t = e.target;
+    if (t && t !== window && t.tagName === 'SCRIPT') {
+      var i = parseInt(t.getAttribute('data-sheet'), 10);
+      var rec = S.scripts[i];
+      if (rec) rec.failed = true;
+      S.problem('Could not load script: ' + (rec ? rec.path : S.short(t.src)) + (rec && rec.url !== rec.path ? '   (' + rec.url + ')' : ''));
+      return;
+    }
+    var where = e.filename ? S.short(e.filename) + ':' + e.lineno : '';
+    var cur = S.scripts[S.current];
+    var msg = e.message || String(e.error || 'unknown error');
+    if (!e.filename && cur) {
+      // Browsers hide the details of errors thrown by another file:// script ("Script error.").
+      S.problem('Error while running ' + cur.path + ': ' + msg + '  (details are hidden for file:// scripts; tools/browser.js prints them as [exception], or serve the project with tools/serve.js)');
+      cur.threw = true;
+    } else {
+      S.problem('Error: ' + msg + (where ? '   (' + where + ')' : ''));
+      if (cur) cur.threw = true;
+    }
+  }, true);
+
+  var q = new URLSearchParams(location.search);
+  var list = function (name) {
+    var v = q.get(name);
+    if (v === null || v.trim() === '') return null;
+    return v.split(',').map(function (s) { return s.trim(); }).filter(Boolean);
+  };
+  var int = function (name, def, lo, hi) {
+    var v = parseInt(q.get(name), 10);
+    return isFinite(v) ? Math.max(lo, Math.min(hi, v)) : def;
+  };
+  var samplesRaw = (q.get('samples') || '').trim().toLowerCase();
+  var ts = list('t');
+  S.opt = {
+    poses: list('poses') || ['js/poses/reference.js'],
+    fig: (q.get('fig') || '').trim() || null,
+    ids: list('ids'),
+    samples: samplesRaw === 'frames' ? 'frames' : int('samples', 5, 1, 60),
+    t: ts ? ts.map(parseFloat).filter(function (v) { return isFinite(v); }) : null,
+    cell: int('cell', 230, 40, 1200),
+    theme: q.get('theme') === 'dawn' ? 'dawn' : 'night',
+    debug: int('debug', 0, 0, 2),
+    thumbs: /^(1|true|yes)$/i.test(q.get('thumbs') || '')
+  };
+  if (S.opt.t && !S.opt.t.length) S.opt.t = null;
+  document.documentElement.setAttribute('data-theme', S.opt.theme);
+})();
+</script>
+<script src="../js/figure-core.js"></script>
+<script>
+/* 2. Write one parser-blocking <script> tag per pose file (and for the renderer), so that they run in
+      order, before the drawing script below, and before the window load event. */
+(function () {
+  'use strict';
+  var S = window.CaliSheet, O = S.opt;
+  var projectRoot = new URL('../', location.href);
+
+  /* A script address taken from the page address is only safe on a developer's own machine. Served over http(s),
+     this page loads scripts from its own site only; otherwise any link to it could run foreign code beside the
+     app's saved data. Opened as a file it keeps loading whatever path it is given. */
+  function guard(url) {
+    if (location.protocol !== 'file:' && new URL(url).origin !== location.origin) throw new Error('scripts from another site are refused');
+    return url;
+  }
+  function toUrl(p) {
+    var s = String(p).trim().replace(/\\/g, '/');
+    if (/^[a-z]:\//i.test(s)) return guard('file:///' + encodeURI(s));          // D:/dir/file.js
+    if (/^[a-z][a-z0-9+.-]*:/i.test(s)) return guard(s);                        // file:///..., http://...
+    return guard(new URL(s, projectRoot).href);                                 // relative to the project root
+  }
+  function attr(s) { return String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
+
+  var known = window.CaliFigureCore ? window.CaliFigureCore.ids() : [];
+  S.mark = function (i) {                       // runs right after script i
+    var rec = S.scripts[i], Core = window.CaliFigureCore;
+    if (rec && Core) {
+      var now = Core.ids();
+      rec.ids = now.filter(function (id) { return known.indexOf(id) < 0; });
+      known = now;
+    }
+    S.current = i + 1;
+  };
+
+  var html = '';
+  var add = function (kind, path) {
+    var i = S.scripts.length, url;
+    try { url = toUrl(path); } catch (e) { S.problem('Bad script path: ' + path + (e && e.message ? '  (' + e.message + ')' : '')); return; }
+    S.scripts.push({ kind: kind, path: path, url: url, ids: [], failed: false, threw: false });
+    html += '<script src="' + attr(url) + '" data-sheet="' + i + '"><\/script><script>CaliSheet.mark(' + i + ');<\/script>';
+  };
+  O.poses.forEach(function (p) { add('poses', p); });
+  if (O.fig) add('fig', O.fig);
+  S.current = 0;
+  if (html) document.write(html);
+})();
+</script>
+<script>
+/* 3. Draw the sheet. */
+(function () {
+  'use strict';
+  var S = window.CaliSheet, O = S.opt, Core = window.CaliFigureCore;
+  var sheet = document.getElementById('sheet'), info = document.getElementById('info');
+  S.current = -1;
+
+  // ------------------------------------------------------------------------------------------ helpers
+  function el(tag, cls, text) {
+    var e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined) e.textContent = text;
+    return e;
+  }
+  function esc(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
+  function n2(v) { var r = Math.round(v * 100) / 100; return String(r === 0 ? 0 : r); }
+  function n1(v) { var r = Math.round(v * 10) / 10; return String(r === 0 ? 0 : r); }
+  function tText(t) { return (Math.round(t * 1000) / 1000).toFixed(3).replace(/0+$/, '').replace(/\.$/, '.0').replace(/^(\d+\.\d)$/, '$10'); }
+
+  // figure units -> px inside a W x H box, the view fitted and centred, y flipped, optional mirror
+  function mapFor(view, W, H, flip) {
+    var s = Math.min(W / view.w, H / view.h);
+    var ox = (W - view.w * s) / 2, oy = (H - view.h * s) / 2;
+    return {
+      s: s, W: W, H: H, view: view, flip: !!flip,
+      X: function (x) { return ox + ((flip ? 2 * view.x + view.w - x : x) - view.x) * s; },
+      Y: function (y) { return oy + (view.y + view.h - y) * s; }
+    };
+  }
+  // the same, derived from a renderer's own <svg> (viewBox in figure units, y negated)
+  function mapFromSvg(svg, box, flip) {
+    var vb = svg.viewBox && svg.viewBox.baseVal;
+    if (!vb || !(vb.width > 0) || !(vb.height > 0) || !svg.getScreenCTM) return null;
+    var m = svg.getScreenCTM();
+    if (!m) return null;
+    var r = box.getBoundingClientRect(), cx = vb.x + vb.width / 2;
+    return {
+      s: Math.abs(m.a), W: r.width, H: r.height, flip: !!flip,
+      view: { x: vb.x, y: -(vb.y + vb.height), w: vb.width, h: vb.height },
+      X: function (x) { return m.a * (flip ? 2 * cx - x : x) + m.e - r.left; },
+      Y: function (y) { return m.d * -y + m.f - r.top; }
+    };
+  }
+
+  // ---------------------------------------------------------------------------------- built-in wireframe
+  function wire(spec, J, M, small) {
+    var X = M.X, Y = M.Y, o = [], labels = [], B = Core.BODY, D = Core.DIMS, G = Core.G;
+    var k = Math.max(0.42, Math.min(1.5, M.s / 1.1));
+    var top = Math.max(M.view.y + M.view.h, D.wallH);
+    var ln = function (a, b, cls) {
+      return '<line x1="' + n2(X(a[0])) + '" y1="' + n2(Y(a[1])) + '" x2="' + n2(X(b[0])) + '" y2="' + n2(Y(b[1])) + '" class="' + cls + '"/>';
+    };
+    var rect = function (x0, y0, x1, y1, cls) {
+      var ax = X(x0), bx = X(x1), ay = Y(y0), by = Y(y1);
+      return '<rect x="' + n2(Math.min(ax, bx)) + '" y="' + n2(Math.min(ay, by)) + '" width="' + n2(Math.abs(bx - ax)) + '" height="' + n2(Math.abs(by - ay)) + '" class="' + cls + '"/>';
+    };
+    var circ = function (c, rPx, cls) {
+      return '<circle cx="' + n2(X(c[0])) + '" cy="' + n2(Y(c[1])) + '" r="' + n2(rPx) + '" class="' + cls + '"/>';
+    };
+    var poly = function (pts, cls, close) {
+      return '<' + (close ? 'polygon' : 'polyline') + ' points="' + pts.map(function (p) { return n2(X(p[0])) + ',' + n2(Y(p[1])); }).join(' ') + '" class="' + cls + '"/>';
+    };
+    // text anchored at a figure point plus a px offset, pushed back inside the cell if it would stick out
+    var text = function (x, y, anchor, s, dx, dy) {
+      var w = String(s).length * 5.8, px = X(x) + (dx || 0), py = Y(y) + (dy || 0);
+      var before = anchor === 'start' ? 0 : (anchor === 'end' ? w : w / 2);
+      px = Math.max(3 + before, Math.min(M.W - 3 - (w - before), px));
+      py = Math.max(10, Math.min(M.H - 4, py));
+      return '<text x="' + n2(px) + '" y="' + n2(py) + '" text-anchor="' + anchor + '">' + esc(s) + '</text>';
+    };
+
+    // floor
+    o.push('<line x1="0" y1="' + n2(Y(0)) + '" x2="' + n2(M.W) + '" y2="' + n2(Y(0)) + '" class="floor"/>');
+
+    // props
+    spec.props.forEach(function (p) {
+      var b = Core.propBox(p);
+      if (!b) return;
+      switch (p.type) {
+        case 'bar':
+          o.push(circ(p.at, Math.max(D.barR * M.s, 2.2), 'propfill'));
+          break;
+        case 'wall':
+          o.push(rect(b.x0, 0, b.x1, top, 'propfill'));
+          o.push(ln([p.x, 0], [p.x, top], 'prop'));
+          break;
+        case 'box':
+          o.push(rect(b.x0, 0, b.x1, b.y1, 'propfill'));
+          break;
+        case 'chair':
+          o.push(ln([p.x + 3, 0], [p.x + 3, p.h], 'propthin'), ln([p.x + p.w - 3, 0], [p.x + p.w - 3, p.h], 'propthin'));
+          o.push(ln([p.x, p.h], [p.x + p.w, p.h], 'prop'));
+          if (p.back) o.push(ln([p.back === 'left' ? p.x + 1 : p.x + p.w - 1, p.h], [p.back === 'left' ? p.x + 1 : p.x + p.w - 1, p.h + D.chairBack], 'prop'));
+          break;
+        case 'table':
+          o.push(ln([p.x + 4, 0], [p.x + 4, p.h], 'propthin'), ln([p.x + p.w - 4, 0], [p.x + p.w - 4, p.h], 'propthin'));
+          o.push(ln([p.x, p.h], [p.x + p.w, p.h], 'prop'));
+          break;
+        case 'parallettes':
+          o.push(ln([p.x, 0], [p.x, p.h - D.barR], 'propthin'), ln([p.x - D.paraBase / 2, 0.8], [p.x + D.paraBase / 2, 0.8], 'prop'));
+          o.push(circ([p.x, p.h], Math.max(D.barR * M.s, 2.2), 'propfill'));
+          break;
+        case 'mat':
+          o.push(rect(b.x0, 0, b.x1, b.y1, 'propfill'));
+          break;
+        case 'doorframe':
+          o.push(rect(b.x0, 0, b.x1, b.y1, 'propfill'));
+          break;
+      }
+    });
+
+    // guides (left out of the small thumbnail stills)
+    spec.guides.forEach(function (g) {
+      if (small) return;
+      if (g.type === 'vline') {
+        o.push(ln([g.x, g.y0], [g.x, g.y1], 'guide'));
+        if (g.label) labels.push(text(g.x, Math.max(g.y0, g.y1), 'start', g.label, 4, 11));
+      } else if (g.type === 'hline') {
+        o.push(ln([g.x0, g.y], [g.x1, g.y], 'guide'));
+        if (g.label) labels.push(text((g.x0 + g.x1) / 2, g.y, 'middle', g.label, 0, -4));
+      } else if (g.type === 'label') {
+        labels.push(text(g.at[0], g.at[1], 'middle', g.text, 0, 3));
+      } else if (g.type === 'arrow') {
+        var a = [X(g.from[0]), Y(g.from[1])], b2 = [X(g.to[0]), Y(g.to[1])];
+        var dx = b2[0] - a[0], dy = b2[1] - a[1], len = Math.sqrt(dx * dx + dy * dy) || 1;
+        var ux = dx / len, uy = dy / len, h = Math.min(7, len * 0.5), wd = h * 0.45;
+        o.push('<line x1="' + n2(a[0]) + '" y1="' + n2(a[1]) + '" x2="' + n2(b2[0] - ux * h * 0.8) + '" y2="' + n2(b2[1] - uy * h * 0.8) + '" class="guide" style="stroke-dasharray:none"/>');
+        o.push('<polygon points="' + n2(b2[0]) + ',' + n2(b2[1]) + ' ' + n2(b2[0] - ux * h - uy * wd) + ',' + n2(b2[1] - uy * h + ux * wd) + ' ' + n2(b2[0] - ux * h + uy * wd) + ',' + n2(b2[1] - uy * h - ux * wd) + '" class="ghead"/>');
+      }
+    });
+
+    // figure
+    var limb = function (L, cls) {
+      o.push(poly([L.root, L.mid, L.end], cls, false));
+      if (L.tip) o.push(ln(L.end, L.tip, cls));
+      else o.push(poly([L.end, L.heel, L.toe], cls, true));
+      if (!small) o.push(circ(L.mid, 1.9 * k, cls === 'far' ? 'jf' : 'jn'));
+    };
+    limb(J.legFar, 'far');
+    limb(J.armFar, 'far');
+    o.push('<path d="M' + n2(X(J.hip[0])) + ' ' + n2(Y(J.hip[1])) + ' Q' + n2(X(J.spineCtrl[0])) + ' ' + n2(Y(J.spineCtrl[1])) + ' ' + n2(X(J.chest[0])) + ' ' + n2(Y(J.chest[1])) + '" class="torso"/>');
+    if (G.dist(J.chest, J.shoulder) > 0.5) o.push(ln(J.chest, J.shoulder, 'link'));
+    o.push(ln(J.chest, J.neck, 'link'));
+    o.push(circ(J.head, B.headR * M.s, 'head'));
+    o.push(ln(G.polar(J.head, J.faceDeg, B.headR), G.polar(J.head, J.faceDeg, B.headR + 4.5), 'near'));
+    limb(J.legNear, 'near');
+    limb(J.armNear, 'near');
+    o.push(labels.join(''));
+
+    return '<svg xmlns="http://www.w3.org/2000/svg" class="wf" width="' + n2(M.W) + '" height="' + n2(M.H) + '" viewBox="0 0 ' + n2(M.W) + ' ' + n2(M.H) + '" style="--k:' + n2(k) + '">' + o.join('') + '</svg>';
+  }
+
+  // --------------------------------------------------------------------------------------- debug overlay
+  function overlay(pose, J, M) {
+    var X = M.X, Y = M.Y, v = M.view, o = [], G = Core.G, i;
+    var x0 = Math.ceil(v.x / 10) * 10, y0 = Math.ceil(v.y / 10) * 10, x, y;
+    var minor = M.s * 10 >= 5;
+    var vline = function (gx, cls) { return '<line x1="' + n2(X(gx)) + '" y1="0" x2="' + n2(X(gx)) + '" y2="' + n2(M.H) + '" class="' + cls + '"/>'; };
+    var hline = function (gy, cls) { return '<line x1="0" y1="' + n2(Y(gy)) + '" x2="' + n2(M.W) + '" y2="' + n2(Y(gy)) + '" class="' + cls + '"/>'; };
+    for (x = x0; x <= v.x + v.w; x += 10) { if (x % 50 !== 0) { if (minor) o.push(vline(x, 'g1')); } else if (x !== 0) o.push(vline(x, 'g5')); }
+    for (y = y0; y <= v.y + v.h; y += 10) { if (y % 50 !== 0) { if (minor) o.push(hline(y, 'g1')); } else if (y !== 0) o.push(hline(y, 'g5')); }
+    if (v.x <= 0 && v.x + v.w >= 0) o.push(vline(0, 'g0'));
+    if (v.y <= 0 && v.y + v.h >= 0) o.push(hline(0, 'g0'));
+
+    // label boxes already used: axis numbers first
+    var used = [];
+    var overlaps = function (b) {
+      for (var q = 0; q < used.length; q++) {
+        var u = used[q];
+        if (b.x0 < u.x1 && b.x1 > u.x0 && b.y0 < u.y1 && b.y1 > u.y0) return true;
+      }
+      return false;
+    };
+    var FS = 9, CW = 5.0;
+    for (x = Math.ceil(v.x / 50) * 50; x <= v.x + v.w; x += 50) {
+      var px = X(x), wd = String(x).length * CW;
+      if (px - wd / 2 < 1 || px + wd / 2 > M.W - 1) continue;
+      o.push('<text x="' + n2(px) + '" y="' + n2(M.H - 3) + '" text-anchor="middle" class="' + (x === 0 ? 'num0' : 'num') + '">' + x + '</text>');
+      used.push({ x0: px - wd / 2 - 1, x1: px + wd / 2 + 1, y0: M.H - 3 - FS, y1: M.H });
+    }
+    for (y = Math.ceil(v.y / 50) * 50; y <= v.y + v.h; y += 50) {
+      var py = Y(y);
+      if (py - FS < 1 || py > M.H - 13) continue;
+      o.push('<text x="3" y="' + n2(py - 2) + '" text-anchor="start" class="' + (y === 0 ? 'num0' : 'num') + '">' + y + '</text>');
+      used.push({ x0: 0, x1: 3 + String(y).length * CW + 1, y0: py - 2 - FS, y1: py });
+    }
+
+    // joints
+    var items = [];
+    var far = function (a, b) { return G.dist(a, b) > 6; };
+    var both = G.dist(J.chest, J.shoulder) <= 1.5;
+    items.push({ p: J.hip, t: 'hip' });
+    items.push({ p: J.chest, t: both ? 'chest+sh' : 'chest' });
+    if (!both) items.push({ p: J.shoulder, t: 'sh' });
+    items.push({ p: J.head, t: null });
+    items.push({ p: J.armNear.mid, t: 'el' }, { p: J.armNear.end, t: 'hand' }, { p: J.armNear.tip, t: null, tiny: true });
+    items.push({ p: J.legNear.mid, t: 'knee' }, { p: J.legNear.end, t: 'ank' }, { p: J.legNear.toe, t: 'toe' }, { p: J.legNear.heel, t: null, tiny: true });
+    items.push({ p: J.armFar.mid, t: far(J.armFar.mid, J.armNear.mid) ? 'el' : null, far: true });
+    items.push({ p: J.armFar.end, t: far(J.armFar.end, J.armNear.end) ? 'hand' : null, far: true });
+    items.push({ p: J.legFar.mid, t: far(J.legFar.mid, J.legNear.mid) ? 'knee' : null, far: true });
+    items.push({ p: J.legFar.end, t: far(J.legFar.end, J.legNear.end) ? 'ank' : null, far: true });
+    items.push({ p: J.legFar.toe, t: far(J.legFar.toe, J.legNear.toe) ? 'toe' : null, far: true });
+    items.forEach(function (it) { it.x = X(it.p[0]); it.y = Y(it.p[1]); });
+
+    // IK targets that are missed
+    Core.LIMBS.forEach(function (name) {
+      var L = J[name], to = pose && pose[name] && pose[name].to;
+      if (!to || !(L.miss > 0.5)) return;
+      var tx = X(to[0]), ty = Y(to[1]);
+      o.push('<line x1="' + n2(X(L.end[0])) + '" y1="' + n2(Y(L.end[1])) + '" x2="' + n2(tx) + '" y2="' + n2(ty) + '" class="missl"/>');
+      o.push('<path d="M' + n2(tx - 4) + ' ' + n2(ty - 4) + 'L' + n2(tx + 4) + ' ' + n2(ty + 4) + 'M' + n2(tx - 4) + ' ' + n2(ty + 4) + 'L' + n2(tx + 4) + ' ' + n2(ty - 4) + '" class="miss"/>');
+    });
+
+    // dots: far first so near ones sit on top
+    items.filter(function (it) { return it.far; }).forEach(function (it) {
+      o.push('<circle cx="' + n2(it.x) + '" cy="' + n2(it.y) + '" r="2.4" class="df"/>');
+    });
+    items.filter(function (it) { return !it.far; }).forEach(function (it) {
+      o.push('<circle cx="' + n2(it.x) + '" cy="' + n2(it.y) + '" r="' + (it.tiny ? 1.5 : 2.4) + '" class="dn"/>');
+    });
+
+    // labels, placed where they collide with nothing
+    var dots = items.map(function (it) { return { x0: it.x - 3, x1: it.x + 3, y0: it.y - 3, y1: it.y + 3, it: it }; });
+    var tries = [[6, 3, 's'], [-6, 3, 'e'], [0, -6, 'm'], [0, 13, 'm'], [6, -5, 's'], [-6, -5, 'e'], [6, 11, 's'], [-6, 11, 'e'],
+      [13, 3, 's'], [-13, 3, 'e'], [0, -14, 'm'], [0, 21, 'm'], [12, -11, 's'], [-12, -11, 'e'], [12, 17, 's'], [-12, 17, 'e'], [22, 3, 's'], [-22, 3, 'e']];
+    items.forEach(function (it) {
+      if (!it.t) return;
+      var w = it.t.length * CW, best = null;
+      for (var q = 0; q < tries.length && !best; q++) {
+        var tr = tries[q], bx = it.x + tr[0], by = it.y + tr[1];
+        var b = { x0: tr[2] === 's' ? bx : (tr[2] === 'e' ? bx - w : bx - w / 2), y0: by - FS + 1, y1: by + 1 };
+        b.x1 = b.x0 + w;
+        if (b.x0 < 1 || b.x1 > M.W - 1 || b.y0 < 1 || b.y1 > M.H - 1) continue;
+        if (overlaps(b)) continue;
+        var hit = false;
+        for (var d = 0; d < dots.length && !hit; d++) {
+          var dd = dots[d];
+          if (dd.it !== it && b.x0 < dd.x1 && b.x1 > dd.x0 && b.y0 < dd.y1 && b.y1 > dd.y0) hit = true;
+        }
+        if (!hit) best = { b: b, x: bx, y: by, a: tr[2] };
+      }
+      if (!best) {
+        var fx = Math.max(1, Math.min(M.W - 1 - w, it.x + 6));
+        best = { b: { x0: fx, x1: fx + w, y0: it.y - FS + 4, y1: it.y + 4 }, x: fx, y: it.y + 3, a: 's' };
+      }
+      used.push(best.b);
+      o.push('<text x="' + n2(best.x) + '" y="' + n2(best.y) + '" text-anchor="' + (best.a === 's' ? 'start' : (best.a === 'e' ? 'end' : 'middle')) + '" class="' + (it.far ? 'jlf' : 'jl') + '">' + esc(it.t) + '</text>');
+    });
+
+    return '<svg xmlns="http://www.w3.org/2000/svg" class="ov" width="' + n2(M.W) + '" height="' + n2(M.H) + '" viewBox="0 0 ' + n2(M.W) + ' ' + n2(M.H) + '">' + o.join('') + '</svg>';
+  }
+
+  function coords(J) {
+    var nb = ' ';                                    // never split a name from its numbers when wrapping
+    var p = function (name, pt) { return name + nb + n1(pt[0]) + ',' + n1(pt[1]); };
+    var differs = function (a, b) { return Core.G.dist(a.mid, b.mid) > 0.5 || Core.G.dist(a.end, b.end) > 0.5; };
+    var lines = [];
+    lines.push([p('hip', J.hip), p('chest', J.chest), p('sh', J.shoulder)].join('  '));
+    lines.push([p('el', J.armNear.mid), p('hand', J.armNear.end), p('tip', J.armNear.tip)].join('  '));
+    if (differs(J.armNear, J.armFar)) lines.push(['far' + nb + 'arm:', p('el', J.armFar.mid), p('hand', J.armFar.end)].join('  '));
+    lines.push([p('knee', J.legNear.mid), p('ank', J.legNear.end), p('toe', J.legNear.toe), p('heel', J.legNear.heel)].join('  '));
+    if (differs(J.legNear, J.legFar)) lines.push(['far' + nb + 'leg:', p('knee', J.legFar.mid), p('ank', J.legFar.end), p('toe', J.legFar.toe)].join('  '));
+    return lines.join('\n');
+  }
+
+  // ---------------------------------------------------------------------------------------------- cells
+  var fig = null;
+
+  // Fill "box" (W x H px) with the still at one loop position; returns the mapping used for the overlay.
+  function drawStill(box, id, spec, item, W, H, thumb) {
+    var J, pose;
+    if (item.frame !== undefined) { pose = spec.frames[item.frame].pose; J = Core.solve(pose); }
+    else { var s = Core.sample(spec, item.t); pose = s.pose; J = s.joints; }
+    var M = mapFor(spec.view, W, H, spec.flip);
+    if (fig) {
+      var out;
+      try {
+        var at = item.frame !== undefined && item.t >= 1 ? 0.999999 : item.t;
+        out = thumb ? fig.still(id, { thumb: true }) : fig.still(id, { at: at });
+      } catch (e) {
+        S.problem('CaliFigure.still("' + id + '") threw: ' + (e && e.message ? e.message : e));
+        box.appendChild(el('div', 'bad', 'still() threw: ' + (e && e.message ? e.message : e)));
+        return { M: M, J: J, pose: pose, ok: false };
+      }
+      if (typeof out === 'string' && out) box.innerHTML = out;
+      else if (out && out.nodeType === 1) box.appendChild(out);
+      else {
+        box.appendChild(el('div', 'bad', 'still() returned ' + (out === '' ? 'an empty string' : typeof out)));
+        return { M: M, J: J, pose: pose, ok: false };
+      }
+    } else {
+      box.innerHTML = wire(spec, J, M, !!thumb);
+    }
+    return { M: M, J: J, pose: pose, ok: true };
+  }
+
+  function sampleList(spec) {
+    var out = [], i;
+    if (O.t) { O.t.forEach(function (t) { out.push({ t: t }); }); return out; }
+    if (O.samples === 'frames') { spec.frames.forEach(function (f, k) { out.push({ t: f.at, frame: k }); }); return out; }
+    for (i = 0; i < O.samples; i++) out.push({ t: i / O.samples });
+    return out;
+  }
+
+  function labelColumn(id, spec, findings, notes) {
+    var lab = el('div', 'lab');
+    lab.appendChild(el('div', 'id', id));
+    var bits = [n2(spec.duration) + ' s', spec.frames.length + (spec.frames.length === 1 ? ' frame' : ' frames')];
+    if (spec.hold) bits.push('hold');
+    if (spec.flip) bits.push('flip');
+    bits.push('still ' + n2(spec.still));
+    lab.appendChild(el('div', 'meta', bits.join(' · ')));
+    if (spec.focus.length) lab.appendChild(el('div', 'meta', 'focus: ' + spec.focus.join(', ')));
+    if (spec.props.length) lab.appendChild(el('div', 'meta', 'props: ' + spec.props.map(function (p) { return p.type; }).join(', ')));
+    var v = spec.view;
+    lab.appendChild(el('div', 'meta', 'view: x ' + n1(v.x) + '  y ' + n1(v.y) + '  w ' + n1(v.w) + '  h ' + n1(v.h)));
+    var lint = el('div', 'lint');
+    if (!findings.length) lint.appendChild(el('div', 'ok', 'lint clean'));
+    findings.forEach(function (f) { lint.appendChild(el('div', f.level === 'error' ? 'e' : 'w', (f.level === 'error' ? 'E ' : 'W ') + f.msg)); });
+    (notes || []).forEach(function (n) { lint.appendChild(el('div', 'n', n)); });
+    lab.appendChild(lint);
+    return lab;
+  }
+
+  function row(id, spec, findings) {
+    var r = el('div', 'row'), cells = el('div', 'cells'), notes = [];
+    var v = spec.view, s = Math.min(O.cell / v.w, O.cell / v.h);
+    var W = Math.max(20, Math.round(v.w * s)), H = Math.max(20, Math.round(v.h * s));
+    var made = [];
+    sampleList(spec).forEach(function (item) {
+      var cell = el('div', 'cell'), box = el('div', 'draw');
+      cell.style.width = W + 'px';
+      box.style.width = W + 'px';
+      box.style.height = H + 'px';
+      cell.appendChild(box);
+      var res = drawStill(box, id, spec, item, W, H, false);
+      var cap = el('div', 'cap'), phase;
+      if (item.frame !== undefined) {
+        var fr = spec.frames[item.frame];
+        cap.appendChild(el('b', null, '#' + item.frame + ' at ' + n2(fr.at)));
+        phase = fr.label + (typeof fr.same === 'number' ? (fr.label ? '  ' : '') + '(= frame ' + fr.same + ')' : '');
+      } else {
+        cap.appendChild(el('b', null, 't ' + n2(item.t)));
+        phase = Core.sample(spec, item.t).label;
+      }
+      if (phase) { cap.appendChild(document.createTextNode('  ')); cap.appendChild(el('span', 'ph', phase)); }
+      cell.appendChild(cap);
+      if (O.debug >= 2) cell.appendChild(el('div', 'xy', coords(res.J)));
+      cells.appendChild(cell);
+      made.push({ box: box, res: res });
+    });
+    r.appendChild(labelColumn(id, spec, findings, notes));
+    r.appendChild(cells);
+    sheet.appendChild(r);
+
+    if (O.debug) {                                   // needs layout, so after the row is in the document
+      var noted = false;
+      made.forEach(function (m) {
+        if (!m.res.ok) return;
+        var M = m.res.M;
+        if (fig) {
+          var svg = m.box.querySelector('svg');
+          var fm = svg ? mapFromSvg(svg, m.box, spec.flip) : null;
+          if (fm) {
+            M = fm;
+            if (!noted && (Math.abs(fm.view.x - v.x) > 1 || Math.abs(fm.view.y - v.y) > 1 || Math.abs(fm.view.w - v.w) > 1 || Math.abs(fm.view.h - v.h) > 1)) {
+              noted = true;
+              r.querySelector('.lint').appendChild(el('div', 'n', 'debug: the renderer\'s viewBox is x ' + n1(fm.view.x) + ' y ' + n1(fm.view.y) + ' w ' + n1(fm.view.w) + ' h ' + n1(fm.view.h) +
+                ' in figure units, not the exercise view; the overlay follows the viewBox (it must be in figure units with y negated)'));
+            }
+          } else if (!noted) {
+            noted = true;
+            r.querySelector('.lint').appendChild(el('div', 'n', 'debug: the renderer\'s svg has no viewBox; the overlay assumes the exercise view fitted and centred in the cell'));
+          }
+        }
+        m.box.insertAdjacentHTML('beforeend', overlay(m.res.pose, m.res.J, M));
+      });
+    }
+  }
+
+  function card(id, spec, findings) {
+    var c = el('div', 'card'), strip = el('div', 'strip');
+    [40, 56, 96].forEach(function (size) {
+      var box = el('div', 'draw');
+      box.style.width = size + 'px';
+      box.style.height = size + 'px';
+      drawStill(box, id, spec, { t: spec.still }, size, size, true);
+      strip.appendChild(box);
+    });
+    c.appendChild(strip);
+    c.appendChild(el('div', 'id', id));
+    var errs = findings.filter(function (f) { return f.level === 'error'; }).length, warns = findings.length - errs;
+    var meta = el('div', 'meta', 'still ' + n2(spec.still) + (spec.hold ? ' · hold' : '') + (spec.flip ? ' · flip' : '') + ' · 40 / 56 / 96 px');
+    if (findings.length) {
+      meta.appendChild(document.createTextNode(' · '));
+      meta.appendChild(el('span', errs ? 'e' : 'w', (errs ? errs + ' error' + (errs > 1 ? 's' : '') : '') + (errs && warns ? ', ' : '') + (warns ? warns + ' warning' + (warns > 1 ? 's' : '') : '')));
+    }
+    c.appendChild(meta);
+    sheet.appendChild(c);
+  }
+
+  // ----------------------------------------------------------------------------------------------- main
+  function main() {
+    var loaded = S.scripts.filter(function (r) { return r.kind === 'poses'; });
+    loaded.forEach(function (r) {
+      if (!r.failed && !r.threw && r.ids.length === 0) S.problem('Pose script registered no new exercises: ' + r.path);
+    });
+    if (O.fig) {
+      if (window.CaliFigure && typeof window.CaliFigure.still === 'function') fig = window.CaliFigure;
+      else S.problem('fig=' + O.fig + ' did not define window.CaliFigure.still(); drawing the built-in wireframe instead');
+    }
+
+    var all = Core.ids(), ids = O.ids || all, lintOut = {}, shown = [], errs = 0, warns = 0;
+    if (!all.length) S.problem('No exercises are registered. Pose scripts loaded: ' + (loaded.map(function (r) { return r.path; }).join(', ') || 'none'));
+    if (O.thumbs) sheet.className = 'thumbs';
+
+    ids.forEach(function (id) {
+      var spec = Core.get(id);
+      if (!spec) { S.problem('Unknown exercise id "' + id + '" (registered: ' + (all.join(', ') || 'none') + ')'); return; }
+      var findings = Core.lint(id);
+      lintOut[id] = findings;
+      findings.forEach(function (f) { if (f.level === 'error') errs++; else warns++; });
+      shown.push(id);
+      try {
+        if (O.thumbs) card(id, spec, findings); else row(id, spec, findings);
+      } catch (e) {
+        S.problem('Could not draw "' + id + '": ' + (e && e.stack ? e.stack : e));
+      }
+    });
+
+    // header line
+    var add = function (text, cls) { info.appendChild(cls ? el(cls === 'b' ? 'b' : 'span', cls === 'b' ? null : cls, text) : document.createTextNode(text)); };
+    add('CaliLog contact sheet', 'b');
+    add('  ·  figure-core v' + Core.VERSION + '  ·  ' + shown.length + ' of ' + all.length + ' exercise' + (all.length === 1 ? '' : 's') + '  ·  poses: ' + O.poses.join(', ') +
+      '  ·  ' + (fig ? 'renderer: ' + O.fig : 'built-in wireframe') + '  ·  ' +
+      (O.thumbs ? 'thumbs' : (O.t ? 't = ' + O.t.join(', ') : (O.samples === 'frames' ? 'key frames' : O.samples + ' samples')) + '  ·  cell ' + O.cell) +
+      (O.debug ? '  ·  debug ' + O.debug : '') + '  ·  ' + O.theme + '  ·  lint: ');
+    if (!errs && !warns) add('clean', 'ok');
+    else {
+      if (errs) add(errs + ' error' + (errs > 1 ? 's' : ''), 'e');
+      if (errs && warns) add(', ');
+      if (warns) add(warns + ' warning' + (warns > 1 ? 's' : ''), 'w');
+    }
+    document.title = 'Contact sheet: ' + (shown.slice(0, 4).join(', ') || 'nothing') + (shown.length > 4 ? ' +' + (shown.length - 4) : '');
+    S.result = { ids: shown, registered: all, mode: fig ? 'renderer' : 'wireframe', lint: lintOut, errors: errs, warnings: warns, problems: S.problems };
+  }
+
+  if (!Core) {
+    S.problem('js/figure-core.js did not load, so window.CaliFigureCore is missing. Nothing can be drawn.');
+  } else {
+    try { main(); } catch (e) { S.problem('Contact sheet failed: ' + (e && e.stack ? e.stack : e)); }
+  }
+  if (!S.result) S.result = { ids: [], registered: [], mode: 'none', lint: {}, errors: 0, warnings: 0, problems: S.problems };
+  document.documentElement.setAttribute('data-ready', '1');
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,10 @@
+# Local workspace and tool state
+.superpowers/
+.claude/*
+!.claude/launch.json
+
+# OS, editor and Node leftovers
+Thumbs.db
+.DS_Store
+*.log
+node_modules/

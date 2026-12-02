@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>CaliLog UI kit</title>
+<!--
+  tools/ui-kit.html - developer page: every component of the CaliLog design system (styles.css) with realistic
+  content, at phone width. The switch at the top flips Night / Dawn (also ?theme=dawn in the URL). The class names
+  are documented in the header of styles.css; the markup here is the reference for screen authors.
+  It loads the real styles.css and js/app.js (for icons, helpers, sheets and the hold stopwatch) but does not boot
+  the app, so nothing is read from or written to your log.
+  Look at it:  node tools/browser.js tools/ui-kit.html --full out.png
+               (add ?theme=dawn after the file name for Dawn)
+-->
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bebas+Neue&amp;family=Outfit:wght@300..700&amp;display=swap">
+<link rel="stylesheet" href="../styles.css">
+<style>
+  body{overflow:auto}
+  .kit{max-width:420px;margin:0 auto;padding:0 16px 80px}
+  .kit-top{position:sticky;top:0;z-index:5;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 16px;
+    background:var(--nav-bg);-webkit-backdrop-filter:blur(22px);backdrop-filter:blur(22px);border-bottom:1px solid var(--border)}
+  .kit-top h1{font-family:var(--fd);font-size:28px;letter-spacing:.03em;font-weight:400;line-height:1}
+  .kit-top .seg{width:170px}
+  .kit-sec{padding-top:28px;display:flex;flex-direction:column;gap:var(--gap)}
+  .kit-h{font-size:12px;font-weight:700;letter-spacing:.06em;color:var(--accent);font-family:ui-monospace,Consolas,monospace;padding:0 2px}
+  .kit-note{font-size:12.5px;color:var(--t2)}
+</style>
+</head>
+<body>
+<header class="kit-top">
+  <h1>Cali<span class="accent">Log</span> UI kit</h1>
+  <div class="seg" role="group" aria-label="Theme">
+    <button type="button" class="seg-btn" data-theme-btn="night">Night</button>
+    <button type="button" class="seg-btn" data-theme-btn="dawn">Dawn</button>
+  </div>
+</header>
+<main class="kit" id="kit"></main>
+<script src="../js/library.js"></script>
+<script src="../js/store.js"></script>
+<script src="../js/logic.js"></script>
+<script src="../js/app.js"></script>
+<script>
+(function () {
+  'use strict';
+  var A = window.CaliApp, html = A.html, icon = A.icon, raw = A.raw;
+  var q = new URLSearchParams(location.search);
+  function setTheme(t) {
+    if (t === 'dawn') document.documentElement.setAttribute('data-theme', 'dawn'); else document.documentElement.removeAttribute('data-theme');
+    document.querySelectorAll('[data-theme-btn]').forEach(function (b) { b.setAttribute('aria-pressed', String(b.getAttribute('data-theme-btn') === t)); });
+  }
+  setTheme(q.get('theme') === 'dawn' ? 'dawn' : 'night');
+  document.querySelector('.kit-top').addEventListener('click', function (e) {
+    var b = e.target.closest('[data-theme-btn]'); if (b) setTheme(b.getAttribute('data-theme-btn'));
+  });
+  function sec(name, body, note) { return html`<section class="kit-sec"><div class="kit-h">${name}</div>${note ? html`<p class="kit-note">${note}</p>` : ''}${body}</section>`; }
+  function stepper(v, unit, sm) {
+    return html`<div class="stepper${sm ? ' stepper-sm' : ''}"><button type="button" class="stepper-btn" aria-label="Less">${icon('minus', 22)}</button><div class="stepper-value"><input class="stepper-input" inputmode="numeric" value="${v}" placeholder="0" aria-label="Value"><span class="stepper-unit">${unit}</span></div><button type="button" class="stepper-btn" aria-label="More">${icon('plus', 22)}</button></div>`;
+  }
+  function rir(on) {
+    return html`<div class="chip-group rir" role="group" aria-label="Reps in reserve">${['0', '1', '2', '3', '4+'].map(function (x, i) { return html`<button type="button" class="chip chip-sm" aria-pressed="${String(i === on)}">${x}</button>`; })}</div>`;
+  }
+  function setrow(n, v, unit, r, done) {
+    return html`<div class="setrow${done ? ' is-done' : ''}"><span class="setrow-num">${n}</span>${stepper(v, unit, true)}<button type="button" class="tick tick-lg setrow-done" aria-pressed="${String(!!done)}" aria-label="Set ${n} done"></button><div class="setrow-rir"><span class="setrow-rir-label">RIR</span>${rir(r)}</div></div>`;
+  }
+  var cats = A.lib.CATEGORIES;
+  var C = 2 * Math.PI * 92;
+
+  document.getElementById('kit').innerHTML = String(html`
+${sec('.screen-head  (CaliApp.header)', A.header('Today', 'Wednesday 2 December'))}
+
+${sec('.card  .card-title  .card-heading  .card-sub', html`
+  <div class="card"><div class="card-title">Home week</div><div class="card-heading">Strength: push + core</div><p class="card-sub">About 60 minutes · 6 exercises</p></div>
+  <button type="button" class="card card-tap"><div class="card-head"><div class="card-title">Next up</div>${icon('chevron', 18)}</div><div class="card-heading">Skill A: L-sit + getting used to upside down</div><p class="card-sub">Monday · 50 minutes</p></button>
+  <div class="card card-accent"><div class="card-title">Your golden rule</div><p>Stop every set while your form is still clean. Ugly reps do not count.</p></div>`)}
+
+${sec('.section-title  .list  .list-row', html`
+  <h2 class="section-title">Strength <span class="section-title-aside">2 of 4 done</span></h2>
+  <div class="list">
+    <button type="button" class="list-row"><span class="list-row-lead">${A.figure.thumb('pike-push-up')}</span><span class="list-row-main"><span class="list-row-title">Pike push-up</span><span class="list-row-sub meta"><span>4 sets</span><span>6–10 reps</span><span>RIR 1–2</span></span></span><span class="list-row-chev">${icon('chevron', 18)}</span></button>
+    <button type="button" class="list-row is-done"><span class="list-row-lead">${A.figure.thumb('dip')}</span><span class="list-row-main"><span class="list-row-title">Dips</span><span class="list-row-sub">3 of 3 sets done</span></span><span class="list-row-trail">${icon('check', 20)}</span></button>
+    <div class="list-row"><span class="list-row-lead">${A.figure.thumb('tuck-l-sit')}</span><span class="list-row-main"><span class="list-row-title">Tuck L-sit</span><span class="list-row-sub">Best set</span></span><span class="list-row-trail num">18<span class="stat-unit">s</span></span></div>
+    <div class="list-row cat-pull"><span class="list-row-lead dot"></span><span class="list-row-main"><span class="list-row-title">Pull-up</span><span class="list-row-sub">Mon 30 Nov · 4 sets</span></span><span class="list-row-trail">8 reps</span></div>
+  </div>
+  <div class="card card-flush"><div class="card-title">In a card: .card-flush &gt; .list-inset</div><div class="list-inset">
+    <button type="button" class="list-row"><span class="list-row-lead plain">${icon('flame', 22)}</span><span class="list-row-main"><span class="list-row-title">Warm-up</span><span class="list-row-sub">10 min · 7 moves</span></span><span class="list-row-chev">${icon('chevron', 18)}</span></button>
+    <button type="button" class="list-row"><span class="list-row-lead plain">${icon('timer', 22)}</span><span class="list-row-main"><span class="list-row-title">Cool-down</span><span class="list-row-sub">5 min · 4 stretches</span></span><span class="list-row-chev">${icon('chevron', 18)}</span></button>
+  </div></div>`)}
+
+${sec('.btn  .btn-primary .btn-secondary .btn-plain .btn-danger  .btn-sm .btn-lg .btn-block  .icon-btn', html`
+  <button type="button" class="btn btn-primary btn-lg btn-block">${icon('play', 18)}Start session</button>
+  <div class="btn-row"><button type="button" class="btn btn-primary">Save</button><button type="button" class="btn btn-secondary">Swap</button><button type="button" class="btn btn-plain">Skip</button></div>
+  <div class="btn-row"><button type="button" class="btn btn-danger">${icon('trash', 18)}Delete</button><button type="button" class="btn btn-secondary" disabled>Disabled</button></div>
+  <div class="row wrap"><button type="button" class="btn btn-primary btn-sm">${icon('plus', 16)}Add set</button><button type="button" class="btn btn-secondary btn-sm">${icon('timer', 16)}Rest 90 s</button><button type="button" class="btn btn-plain btn-sm">Edit</button></div>
+  <div class="row"><button type="button" class="icon-btn" aria-label="More">${icon('more', 22)}</button><button type="button" class="icon-btn is-filled" aria-label="Note">${icon('note', 20)}</button><button type="button" class="icon-btn is-accent" aria-label="Stopwatch">${icon('stopwatch', 22)}</button><button type="button" class="icon-btn" aria-label="Swap">${icon('swap', 20)}</button><button type="button" class="icon-btn" aria-label="Info">${icon('info', 20)}</button></div>`)}
+
+${sec('.chip  .chip-group  .chip-group.rir  .chip-group.scroll', html`
+  <div class="chip-group scroll"><button type="button" class="chip" aria-pressed="true">All</button>${cats.map(function (c) { return html`<button type="button" class="chip" aria-pressed="false">${c.label}</button>`; })}</div>
+  <div class="field"><span class="field-label">Reps in reserve</span>${rir(2)}</div>`)}
+
+${sec('.seg  .seg-btn', html`<div class="seg" role="group" aria-label="Programme"><button type="button" class="seg-btn" aria-pressed="true">Home week</button><button type="button" class="seg-btn" aria-pressed="false">Gym week</button></div>
+  <div class="seg" role="group" aria-label="Range"><button type="button" class="seg-btn" aria-pressed="false">Week</button><button type="button" class="seg-btn" aria-pressed="true">Month</button><button type="button" class="seg-btn" aria-pressed="false">Year</button></div>`)}
+
+${sec('.stepper  .stepper-sm', html`${stepper(12, 'reps')}${stepper(20, 'sec')}`)}
+
+${sec('.field  .input  .textarea  .select  .check-row  .tick  .switch', html`
+  <label class="field"><span class="field-label">Exercise name</span><input class="input" value="Ring support hold"><span class="field-hint">Shown in your log and on the Today screen.</span></label>
+  <label class="field"><span class="field-label">Note</span><textarea class="textarea">Left wrist a bit stiff today.</textarea></label>
+  <label class="field"><span class="field-label">Category</span><span class="select-wrap"><select class="select">${cats.map(function (c) { return html`<option>${c.label}</option>`; })}</select></span></label>
+  <label class="field"><span class="field-label">Plan start date</span><input class="input" type="date" value="2026-11-30"></label>
+  <label class="check-row"><input type="checkbox" class="tick" checked><span class="check-row-text">Wrist circles, 20 each way</span></label>
+  <label class="check-row"><input type="checkbox" class="tick"><span class="check-row-text">Scapula push-ups, 10 reps</span></label>
+  <label class="switch-row"><span class="grow">Rest timer sound</span><input type="checkbox" class="switch" checked></label>
+  <label class="switch-row"><span class="grow">Show RIR</span><input type="checkbox" class="switch"></label>`)}
+
+${sec('.badge  .tag.cat-*', html`
+  <div class="row wrap"><span class="badge">Level 2</span><span class="badge badge-accent">New best</span><span class="badge badge-teal">Done</span><span class="badge badge-warn">Missed</span><span class="badge badge-danger">Pain</span><span class="badge badge-blue">Optional</span></div>
+  <div class="row wrap">${cats.map(function (c) { return html`<span class="tag tag-dot cat-${c.id}">${c.label}</span>`; })}</div>`)}
+
+${sec('.bar  .ring', html`
+  <div class="card stack"><div class="row-between"><span>Tuck L-sit goal</span><span class="muted">18 of 20 s</span></div><div class="bar"><div class="bar-fill" style="--p:90%"></div></div>
+  <div class="bar bar-sm teal"><div class="bar-fill" style="--p:55%"></div></div><div class="bar bar-sm cat cat-pull"><div class="bar-fill" style="--p:30%"></div></div></div>
+  <div class="row"><div class="ring ring-sm" style="--p:.4"><span class="ring-value">2</span></div><div class="ring" style="--p:.66"><span class="ring-value">4/6</span></div><div class="ring ring-lg teal" style="--p:1"><span class="ring-value">100%</span></div></div>`)}
+
+${sec('.stats  .stat', html`<div class="stats"><div class="stat"><span class="stat-value">24</span><span class="stat-label">Sessions</span></div><div class="stat"><span class="stat-value accent">3</span><span class="stat-label">Weeks in a row</span></div><div class="stat"><span class="stat-value">18<span class="stat-unit">s</span></span><span class="stat-label">Best hold</span></div></div>
+  <div class="card stat stat-lg"><span class="stat-label">This week</span><span class="stat-value">4<span class="stat-unit">of 6 days</span></span></div>`)}
+
+${sec('.setrow  (set number, value stepper, done tick, RIR chips)', html`<div class="setrow-head"><span>Set</span><span>Reps</span><span>Done</span></div>${setrow(1, 10, 'reps', 2, true)}${setrow(2, 9, 'reps', 1, false)}${setrow(3, '', 'reps', -1, false)}`)}
+
+${sec('.timeline', html`<div class="card"><div class="timeline">
+  <div class="timeline-item is-done"><span class="timeline-dot">${icon('check', 14)}</span><div class="timeline-main"><span class="list-row-title">Support hold</span><span class="list-row-sub">30 s with locked arms</span></div></div>
+  <div class="timeline-item is-current"><span class="timeline-dot">2</span><div class="timeline-main"><span class="list-row-title">Tuck L-sit</span><span class="list-row-sub">You are here · best 18 s of 20 s</span></div></div>
+  <div class="timeline-item"><span class="timeline-dot">3</span><div class="timeline-main"><span class="list-row-title">One-leg L-sit</span><span class="list-row-sub">15 s each leg</span></div></div></div></div>`)}
+
+${sec('.bullets  .bullets.warn  .numbered', html`<div class="card stack"><ul class="bullets"><li>Push down hard through locked arms.</li><li>Pull your knees up to your chest and keep them there.</li></ul>
+  <ul class="bullets warn"><li>Feet resting on the floor - pull your knees higher.</li></ul>
+  <ol class="numbered"><li>Sit between two sturdy chairs.</li><li>Lock your arms and push down until your hips lift.</li></ol></div>`)}
+
+${sec('.empty', html`<div class="card empty"><div class="empty-icon">${icon('calendar', 26)}</div><p class="empty-title">No sessions yet</p><p class="empty-text">When you log your first workout it shows up here, with your best sets.</p><button type="button" class="btn btn-primary">Log today</button></div>`)}
+
+${sec('.banner  -info -warn -success -danger', html`
+  <div class="banner banner-info">${icon('info', 20)}<div class="banner-text"><strong>Rest day.</strong> Eat well, sleep well. A light walk is fine.</div></div>
+  <div class="banner banner-warn">${icon('alert', 20)}<div class="banner-text">You logged RIR 0 on a hold. Keep one or two seconds in reserve.</div></div>
+  <div class="banner banner-success">${icon('arrow-up', 20)}<div class="banner-text"><strong>Ready to move up.</strong> Every set hit 20 s. Try the one-leg L-sit next time.</div><button type="button" class="btn btn-plain btn-sm">See it</button></div>
+  <div class="banner banner-danger">${icon('alert', 20)}<div class="banner-text">Sharp or lasting joint pain means back off. Try an easier step.</div></div>`)}
+
+${sec('.skeleton  .skeleton-line  .divider  .divider-label  .kv', html`<div class="card"><div class="skeleton-line" style="width:40%"></div><div class="skeleton-line" style="width:85%"></div><div class="skeleton-line" style="width:70%"></div></div><div class="skeleton skeleton-row"></div>
+  <hr class="divider"><div class="divider-label">Earlier</div>
+  <div class="card"><div class="kv"><div class="kv-row"><span class="kv-key">Sets</span><span class="kv-val">4–5</span></div><div class="kv-row"><span class="kv-key">Rest</span><span class="kv-val">60–90 s</span></div><div class="kv-row"><span class="kv-key">RIR</span><span class="kv-val">1–2</span></div></div></div>`)}
+
+${sec('.fig-glyph  .fig-stage > .fig-placeholder', html`<div class="row wrap">${cats.map(function (c) { return A.figure.thumb(c.id, { size: 52 }); })}</div><div class="fig-stage" id="kit-fig"></div>`)}
+
+${sec('.sheet.is-static  (live: CaliApp.sheet / confirm / pick)', html`<div class="sheet is-static"><div class="sheet-card"><div class="sheet-head"><h2 class="sheet-title">Swap Pull-up for?</h2><p class="sheet-sub">For today only, or every Tuesday from now on.</p></div><div class="sheet-body"><div class="pick-row" aria-checked="true"><span class="pick-row-main"><span class="pick-row-label">Table row</span><span class="pick-row-sub">No bar needed</span></span><span class="pick-row-check">${icon('check', 20)}</span></div><div class="pick-row" aria-checked="false"><span class="pick-row-main"><span class="pick-row-label">Negative pull-up</span><span class="pick-row-sub">Jump up, lower for 5 s</span></span><span class="pick-row-check"></span></div></div></div><div class="sheet-actions"><button type="button" class="sheet-btn is-primary">Swap today</button><button type="button" class="sheet-btn">Cancel</button></div></div>
+  <div class="btn-row"><button type="button" class="btn btn-secondary btn-sm" data-demo="sheet">Open sheet</button><button type="button" class="btn btn-secondary btn-sm" data-demo="confirm">Confirm</button><button type="button" class="btn btn-secondary btn-sm" data-demo="hold">Hold timer</button></div>`)}
+
+${sec('.toast.is-static  (live: CaliApp.toast)', html`<div class="toast is-static"><span class="toast-text">Set 2 saved</span><button type="button" class="toast-action">Undo</button></div><div class="toast is-static is-error"><span class="toast-text">That file could not be imported.</span></div>`)}
+
+${sec('.restbar.is-static  (live: CaliApp.timer.rest)', html`<div class="restbar is-static"><div class="restbar-time">1:15</div><div class="restbar-info"><span class="restbar-kicker">Rest</span><span class="restbar-label">Pike push-up, set 2 of 4</span></div><button type="button" class="restbar-btn">${'\u2013'}15</button><button type="button" class="restbar-btn">+15</button><button type="button" class="restbar-btn is-skip">Skip</button><div class="restbar-track"><div class="restbar-fill" style="transform:scaleX(.62)"></div></div></div>
+  <div class="restbar is-static is-go"><div class="restbar-time">Go</div><div class="restbar-info"><span class="restbar-kicker">Rest over</span><span class="restbar-label">Next set: Pike push-up</span></div></div>`)}
+
+${sec('.hold.is-static  (live: CaliApp.timer.hold)', html`<div class="hold is-static is-reached"><div class="hold-top"><button type="button" class="btn btn-plain">Cancel</button><div class="hold-label">Tuck L-sit</div><div class="hold-top-spacer"></div></div><div class="hold-main"><div class="hold-ring"><svg viewBox="0 0 200 200" aria-hidden="true"><circle class="hold-track" cx="100" cy="100" r="92" stroke-width="9"></circle><circle class="hold-prog" cx="100" cy="100" r="92" stroke-width="9" stroke-dasharray="${C.toFixed(1)}" stroke-dashoffset="0"></circle></svg><div class="hold-readout"><div class="hold-phase">Target reached</div><div class="hold-time">21</div><div class="hold-target">Target 20 s</div></div></div><p class="hold-hint">Nice. Keep going only while your form holds.</p></div><button type="button" class="btn btn-primary btn-lg hold-stop">Stop</button></div>`)}
+`);
+  A.figure.mount(document.getElementById('kit-fig'), 'tuck-l-sit');
+  document.getElementById('kit').addEventListener('click', function (e) {
+    var b = e.target.closest('[data-demo]'); if (!b) return;
+    var k = b.getAttribute('data-demo');
+    if (k === 'sheet') A.sheet({ title: 'Note for this set', sub: 'Only you see this.', body: html`<textarea class="textarea" aria-label="Note"></textarea>`, actions: [{ label: 'Save', kind: 'primary', onTap: function () {} }, { label: 'Cancel', kind: 'plain', onTap: function () {} }] });
+    if (k === 'confirm') A.confirm({ title: 'Delete this session?', text: 'Its sets and notes are removed.', ok: 'Delete', danger: true });
+    if (k === 'hold') A.timer.hold({ label: 'Tuck L-sit', targetSec: 10 });
+  });
+})();
+</script>
+</body>
+</html>

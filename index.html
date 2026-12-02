@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#06070d">
+<meta name="color-scheme" content="dark light">
+<meta name="description" content="CaliLog: log your calisthenics sets, follow your weekly plan and learn new moves step by step.">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="CaliLog">
+<title>CaliLog</title>
+<!-- The manifest link is added by js/app.js when the page is served over http(s); browsers refuse it on file://. -->
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bebas+Neue&amp;family=Outfit:wght@300..700&amp;display=swap">
+<link rel="stylesheet" href="styles.css">
+<link rel="stylesheet" href="css/today.css">
+<link rel="stylesheet" href="css/skills.css">
+<link rel="stylesheet" href="css/browse.css">
+<link rel="stylesheet" href="css/progress.css">
+<script>try{if(localStorage.getItem('calilog_theme')==='dawn'){document.documentElement.setAttribute('data-theme','dawn');}}catch(e){}</script>
+</head>
+<body>
+<div id="app" class="app"></div>
+<div id="overlays"></div>
+<noscript><p style="padding:24px">CaliLog needs JavaScript to run.</p></noscript>
+<script src="js/library.js"></script>
+<script src="js/figure-core.js"></script>
+<script src="js/figure.js"></script>
+<script src="js/poses/reference.js"></script>
+<script src="js/poses/press.js"></script>
+<script src="js/poses/planche-lsit.js"></script>
+<script src="js/poses/pull.js"></script>
+<script src="js/poses/levers.js"></script>
+<script src="js/poses/legs-core.js"></script>
+<script src="js/poses/drills.js"></script>
+<script src="js/store.js"></script>
+<script src="js/logic.js"></script>
+<script src="js/app.js"></script>
+<script src="js/charts.js"></script>
+<script src="js/screens/today.js"></script>
+<script src="js/screens/skills.js"></script>
+<script src="js/screens/browse.js"></script>
+<script src="js/screens/progress.js"></script>
+<script src="js/boot.js"></script>
+</body>
+</html>

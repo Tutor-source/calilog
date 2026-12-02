@@ -1,0 +1,128 @@
+/* css/progress.css - styles for the Progress screen, the session view and the desktop pane (js/screens/progress.js).
+ * Only screen-specific styling lives here; everything else comes from styles.css. Every selector is scoped under
+ * .prog-root (the tab), .prog-view (the session view) or .prog-pane (the desktop empty pane). Colours: tokens only.
+ * The day-type colour is carried by --mark, set through .prog-t-skill / -strength / -mobility / -other. */
+
+.prog-root .prog-sec { display: flex; flex-direction: column; gap: var(--gap); min-width: 0 }
+.prog-root .prog-sec:empty { display: none }
+.prog-root, .prog-view { display: flex; flex-direction: column; gap: var(--gap); min-width: 0 }
+
+.prog-root .prog-t-skill, .prog-view .prog-t-skill { --mark: var(--c-skill) }
+.prog-root .prog-t-strength, .prog-view .prog-t-strength { --mark: var(--accent) }
+.prog-root .prog-t-mobility, .prog-view .prog-t-mobility { --mark: var(--teal) }
+.prog-root .prog-t-other, .prog-view .prog-t-other { --mark: var(--t2) }
+
+.prog-root .prog-hint, .prog-pane .prog-hint { color: var(--t2); font-size: 13px; margin: 0 4px }
+.prog-root .prog-quiet, .prog-view .prog-quiet { color: var(--t2); font-size: 14px; padding: 18px 4px; text-align: center }
+.prog-view .prog-quiet { padding: 4px 0; text-align: left }
+
+/* ---- stats: two by two on a phone, four across when there is room */
+.prog-root .prog-stats { grid-template-columns: repeat(2, minmax(0, 1fr)) }
+.prog-root .prog-stats .stat-value { font-size: 46px }
+@media (min-width: 520px) { .prog-root .prog-stats { grid-template-columns: repeat(4, minmax(0, 1fr)) } }
+.prog-view .prog-stats .stat-value { font-size: 36px }
+.prog-view .prog-stats { grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr) }
+
+/* ---- calendar */
+.prog-root .prog-cal-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; margin-bottom: 8px }
+.prog-root .prog-cal-title { min-width: 0 }
+.prog-root .prog-cal-nav { display: flex; align-items: center; gap: 4px; flex-shrink: 0; margin-right: -2px }
+.prog-root .prog-cal-grid { display: flex; flex-direction: column; gap: 4px }
+.prog-root .prog-cal-dow, .prog-root .prog-cal-row { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px }
+.prog-root .prog-cal-dow span { text-align: center; font-size: 11px; font-weight: 600; letter-spacing: .1em; color: var(--t2); padding: 2px 0 4px }
+.prog-root .prog-day { position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
+  min-height: 46px; border-radius: 12px; color: var(--text); background: transparent; font-family: var(--fb); min-width: 0 }
+.prog-root button.prog-day:hover { background: var(--s2) }
+.prog-root button.prog-day:active { background: var(--s3) }
+.prog-root .prog-day-n { font-size: 15px; font-weight: 500; line-height: 1 }
+.prog-root .prog-dots { display: flex; gap: 3px; height: 6px; align-items: center }
+.prog-root .prog-day.has-s { background: color-mix(in srgb, var(--mark) 15%, transparent) }
+.prog-root button.prog-day.has-s:hover { background: color-mix(in srgb, var(--mark) 24%, transparent) }
+.prog-root .prog-day.has-s .prog-day-n { font-weight: 700 }
+.prog-root .prog-day.is-out .prog-day-n { color: var(--t2); font-weight: 400; opacity: .7 }
+.prog-root .prog-day.is-future .prog-day-n { color: var(--t2) }
+.prog-root .prog-day.is-today { box-shadow: inset 0 0 0 2px var(--accent) }
+.prog-root .prog-day.is-today .prog-day-n { color: var(--accent); font-weight: 700 }
+.prog-root .prog-dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--mark, var(--t2)); flex-shrink: 0 }
+.prog-root .prog-dot.is-hollow { background: transparent; box-shadow: inset 0 0 0 1.5px var(--mark, var(--t2)) }
+.prog-root .prog-legend { list-style: none; display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 12px 0 0; padding: 0; font-size: 12px; color: var(--t2) }
+.prog-root .prog-legend li { display: inline-flex; align-items: center; gap: 6px }
+@media (min-width: 960px) { .prog-root .prog-day { min-height: 50px } }
+
+/* ---- goals */
+.prog-root .prog-phase-head { display: flex; align-items: center; gap: 8px; padding: 14px 16px 10px; flex-wrap: wrap }
+.prog-root .prog-phase-name { font-size: 15px; font-weight: 600; margin: 0 }
+.prog-root .prog-phase-count { margin-left: auto; font-size: 12px; color: var(--t2); font-weight: 500 }
+.prog-root .prog-phase.is-now { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-d) }
+.prog-root .prog-phase .list-inset { box-shadow: inset 0 1px 0 var(--border) }
+.prog-root .prog-goal { padding: 10px 12px 12px 12px; align-items: center }
+.prog-root .prog-goal .list-row-main { gap: 3px }
+.prog-root .prog-goal .bar { margin-top: 5px; display: block }
+.prog-root .prog-goal .bar-fill { display: block }
+.prog-root .prog-goal-name { display: flex; align-items: center; gap: 8px; min-width: 0 }
+.prog-root .prog-tick { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; flex-shrink: 0; background: var(--teal-d); color: var(--teal) }
+.prog-root .prog-others { display: flex; flex-direction: column; gap: var(--gap) }
+.prog-root .prog-others-btn { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; min-height: 48px; padding: 0 16px;
+  border-radius: var(--r-row); background: var(--s1); border: 1px solid var(--border); text-align: left; font-size: 15px; font-weight: 500 }
+.prog-root .prog-others-btn:hover { background: var(--s2) }
+.prog-root .prog-others-btn .icon { color: var(--t2) }
+.prog-root .prog-count { display: inline-grid; place-items: center; min-width: 22px; height: 20px; padding: 0 6px; margin-left: 4px; border-radius: 999px;
+  background: var(--s3); color: var(--t2); font-size: 12px; font-weight: 600 }
+
+/* ---- hit targets: 44 px real height for the controls that sit in scrollers or small rows */
+.prog-root .prog-chooser .chip, .prog-root .prog-cal-nav .btn-sm, .prog-root .prog-trend .btn-sm { min-height: 44px }
+
+/* ---- trends */
+.prog-root .prog-chooser { margin: 0 -16px; padding-bottom: 2px }
+.prog-root .prog-trend svg[role="img"] { margin-top: 2px }
+.prog-root .prog-minis, .prog-pane .prog-minis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px }
+.prog-pane .prog-minis { grid-template-columns: repeat(3, minmax(0, 1fr)) }
+.prog-root .prog-mini, .prog-pane .prog-mini { display: flex; flex-direction: column; gap: 4px; min-width: 0; padding: 10px 10px 9px; border-radius: 12px; background: var(--s2) }
+.prog-root .prog-mini-v, .prog-pane .prog-mini-v { font-family: var(--fd); font-size: 24px; line-height: 1; letter-spacing: .02em; white-space: nowrap }
+.prog-root .prog-mini-u, .prog-pane .prog-mini-u { font-family: var(--fb); font-size: 13px; font-weight: 600; letter-spacing: 0; text-transform: none; margin-left: 3px; color: var(--t2) }
+.prog-root .prog-mini-l, .prog-pane .prog-mini-l { font-size: 10px; font-weight: 600; letter-spacing: .1em; text-transform: uppercase; color: var(--t2) }
+@media (max-width: 359px) { .prog-root .prog-minis { grid-template-columns: repeat(2, minmax(0, 1fr)) } }
+
+/* ---- recent sessions */
+.prog-root .prog-recent { padding: 8px 12px 8px 8px }
+.prog-root .prog-datetile { width: 48px; height: 48px; flex-shrink: 0; border-radius: 10px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+  background: color-mix(in srgb, var(--mark, var(--t2)) 15%, var(--s2)); box-shadow: inset 3px 0 0 var(--mark, var(--t2)) }
+.prog-root .prog-datetile-w { font-size: 10px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--t2); line-height: 1 }
+.prog-root .prog-datetile-d { font-family: var(--fd); font-size: 22px; line-height: 1; letter-spacing: .02em }
+.prog-root .prog-pain { flex-shrink: 0 }
+.prog-root .prog-recent .meta { flex-wrap: wrap }
+
+/* ---- session view */
+.prog-view .prog-s-head { box-shadow: inset 4px 0 0 var(--mark, var(--t2)) }
+.prog-view .prog-s-head .card-title { margin-bottom: 6px }
+.prog-view .prog-s-title { font-size: 22px; font-weight: 600; line-height: 1.25; margin: 0 0 4px }
+.prog-view .prog-flag { margin: 10px 0 0; display: flex; flex-wrap: wrap; gap: 6px; align-items: center }
+.prog-view .prog-item { display: flex; flex-direction: column; gap: 10px; padding: 8px 14px 14px }
+.prog-view .prog-item.is-skipped { opacity: .7 }
+.prog-view .prog-item-head { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 60px; padding: 4px 0; text-align: left; color: inherit; border-radius: 12px; min-width: 0 }
+.prog-view button.prog-item-head:hover .list-row-title { text-decoration: underline; text-decoration-color: var(--t3); text-underline-offset: 3px }
+.prog-view .prog-item-head .list-row-lead { flex-shrink: 0 }
+.prog-view .prog-sets { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px }
+.prog-view .prog-set { display: inline-flex; align-items: center; gap: 8px; min-height: 34px; padding: 0 12px 0 6px; border-radius: 999px; font-size: 14px; font-weight: 600; max-width: 100%; white-space: nowrap }
+.prog-view .prog-set-n { display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; font-family: var(--fd); font-size: 15px; line-height: 1; letter-spacing: .02em }
+.prog-view .prog-set.is-done { background: var(--accent-d); color: var(--text); box-shadow: inset 0 0 0 1px var(--accent-g) }
+.prog-view .prog-set.is-done .prog-set-n { background: var(--accent); color: var(--on-accent) }
+.prog-view .prog-set.is-todo { background: transparent; color: var(--t2); font-weight: 500; box-shadow: inset 0 0 0 1px var(--border); border: 1px dashed var(--s4); padding: 0 11px 0 5px; opacity: .85 }
+.prog-view .prog-set.is-todo .prog-set-n { background: var(--s3); color: var(--t2) }
+.prog-view .prog-note { display: flex; gap: 10px; align-items: flex-start; margin: 0; padding: 10px 12px; border-radius: 12px; background: var(--s2); font-size: 14px; white-space: pre-wrap; overflow-wrap: anywhere }
+.prog-view .prog-note .icon { color: var(--t2); margin-top: 2px }
+.prog-view .prog-note-lg { background: none; padding: 0; font-size: 15px }
+.prog-view .prog-check { min-height: 52px; cursor: default }
+.prog-view .prog-checkmark { width: 24px; height: 24px; border-radius: 7px; flex-shrink: 0; display: inline-grid; place-items: center; border: 2px solid var(--s4); background: var(--s2); color: var(--on-accent) }
+.prog-view .prog-check.is-on .prog-checkmark { background: var(--teal); border-color: var(--teal) }
+.prog-view .prog-check.is-muted { opacity: .75 }
+.prog-view .prog-actions { margin-top: 10px }
+.prog-view .prog-actions .btn { flex: 1 1 200px }
+
+/* ---- desktop empty pane */
+.prog-pane { display: flex; flex-direction: column; gap: 12px; margin: auto 0; width: 100% }
+.prog-pane .prog-pane-empty { margin: auto; max-width: 280px; text-align: center; color: var(--t2); display: flex; flex-direction: column; align-items: center; gap: 12px; font-size: 14px }
+.prog-pane .prog-pane-title { font-size: 17px; font-weight: 600; color: var(--text) }
+.prog-pane .center { text-align: center }
+
+.prog-root .prog-empty { padding: 0 }

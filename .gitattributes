@@ -1,0 +1,3 @@
+# Keep the same line endings on every machine, so the files served online match the files tested locally.
+* text=auto eol=lf
+*.png binary

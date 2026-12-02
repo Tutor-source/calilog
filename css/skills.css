@@ -1,0 +1,140 @@
+/* css/skills.css - styles for the Skills screen and the path view (js/screens/skills.js).
+ * Everything is scoped under .skills-screen (the tab), .skills-view (the path page and the desktop invitation) or
+ * .skills-place / .skills-day (inside the sheets, which live outside both roots, so those two are prefixed directly).
+ * Colours come from the tokens in styles.css only; both themes use the same rules. */
+
+.skills-screen, .skills-view { display: flex; flex-direction: column; gap: var(--gap); min-width: 0; }
+.skills-screen .skills-lead, .skills-view .skills-lead { color: var(--t2); font-size: 14px; padding: 0 4px; }
+.skills-chev { color: var(--t2); display: flex; flex-shrink: 0; margin-right: -2px; }
+
+/* ---------------------------------------------------------------- the list */
+.skills-screen .skills-cards { display: flex; flex-direction: column; gap: 10px; }
+.skills-screen .skills-cards-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); }
+.skills-screen .skills-card, .skills-screen .skills-explore { display: flex; flex-direction: column; gap: 12px; padding: 14px; }
+.skills-card-top { display: flex; align-items: center; gap: 14px; min-width: 0; }
+.skills-card-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.skills-card-name { display: block; font-family: var(--fd); font-weight: 400; font-size: 28px; line-height: 1; letter-spacing: .03em; text-transform: uppercase; }
+.skills-card-step { display: block; font-size: 14px; font-weight: 500; line-height: 1.35; }
+.skills-card-tag { display: block; font-size: 13.5px; color: var(--t2); line-height: 1.35; }
+.skills-goal .skills-card-step { color: var(--t2); font-weight: 400; }
+.skills-card-bar { display: flex; flex-direction: column; gap: 6px; }
+.skills-card-bar .bar, .skills-card-bar .bar-fill { display: block; }
+.skills-card-foot { display: flex; justify-content: space-between; gap: 10px; font-size: 12.5px; color: var(--t2); }
+.skills-card-std { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-size: 13.5px; line-height: 1.4; color: var(--t2); }
+.skills-card-std strong { color: var(--text); font-weight: 600; }
+
+.skills-goal { display: flex; flex-direction: column; gap: 14px; }
+.skills-goal-main { display: flex; align-items: center; gap: 14px; width: 100%; min-height: 64px; text-align: left; border-radius: 12px; }
+
+.skills-explore-foot { display: flex; flex-direction: column; gap: 10px; align-items: flex-start; }
+.skills-diff { display: inline-flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--t2); font-weight: 500; }
+.skills-pips { display: inline-flex; gap: 3px; }
+.skills-pip { width: 14px; height: 6px; border-radius: 3px; background: var(--s4); }
+.skills-pip.is-on { background: var(--accent); }
+.skills-pip.is-base { background: var(--accent); opacity: .35; }
+.skills-eqs { display: inline-flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.skills-eq { display: inline-flex; align-items: center; height: 26px; padding: 0 10px; border-radius: 999px; background: var(--s2); border: 1px solid var(--border); font-size: 12px; font-weight: 500; color: var(--text); white-space: nowrap; }
+
+.skills-invite { align-items: center; text-align: center; max-width: 320px; margin: auto; gap: 12px; }
+.skills-invite-icon { width: 64px; height: 64px; border-radius: 50%; background: var(--s2); color: var(--t2); display: grid; place-items: center; }
+.skills-invite-title { font-family: var(--fd); font-weight: 400; font-size: 34px; letter-spacing: .03em; text-transform: uppercase; line-height: 1; }
+.skills-invite-text { color: var(--t2); font-size: 14px; }
+.skills-invite-btns { display: flex; flex-direction: column; gap: 8px; width: 100%; margin-top: 6px; }
+
+/* ---------------------------------------------------------------- the path page */
+.skills-view .skills-hero { display: flex; flex-direction: column; gap: 14px; }
+.skills-hero-text { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
+.skills-hero-name { font-family: var(--fd); font-weight: 400; font-size: 46px; line-height: .95; letter-spacing: .02em; text-transform: uppercase; }
+.skills-hero-tag { color: var(--t2); font-size: 15px; font-weight: 500; }
+.skills-hero-fig .fig-stage { min-height: 220px; }
+.skills-cap { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 6px; font-size: 14px; }
+.skills-cap-link { min-height: 44px; padding: 0 4px; font-weight: 600; color: var(--text); text-decoration: underline; text-decoration-color: var(--s4); text-underline-offset: 3px; text-align: left; }
+.skills-cap-link:hover { text-decoration-color: var(--accent); }
+.skills-eq-row { display: flex; flex-direction: column; gap: 8px; }
+.skills-eq-row .card-title { margin-bottom: 0; }
+
+.skills-view .card-flush { overflow: hidden; }
+.skills-checklist { list-style: none; margin: 0; padding: 0; }
+.skills-checklist li + li { border-top: 1px solid var(--border); }
+.skills-pre { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 56px; padding: 10px 14px; text-align: left; }
+button.skills-pre:hover { background: var(--s2); }
+button.skills-pre:active { background: var(--s3); }
+.skills-tickmark { width: 24px; height: 24px; border-radius: 50%; border: 2px solid var(--s4); display: grid; place-items: center; flex-shrink: 0; color: var(--on-accent); }
+.skills-tickmark.is-met { background: var(--teal); border-color: var(--teal); }
+.skills-pre-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.skills-pre-text { font-size: 15px; line-height: 1.35; }
+.skills-pre-sub { font-size: 13px; color: var(--t2); }
+
+.skills-start-title { outline: none; }
+.skills-start-row { display: flex; align-items: center; gap: 12px; }
+.skills-start-row .card-sub { flex: 1; min-width: 0; }
+.skills-start .btn-row > .btn { min-width: 0; padding: 0 14px; }
+
+/* the ladder: a vertical stepper, easiest at the top */
+.skills-ladder { padding: 2px 0; }
+.skills-ladder .timeline-item { padding-bottom: 12px; }
+.skills-ladder .timeline-dot { margin-top: 14px; }
+.skills-ladder .timeline-item::before { top: 40px; }
+.skills-step-card { gap: 8px; padding: 12px 14px 14px; border-radius: 16px; background: var(--s1); border: 1px solid var(--border); }
+.skills-step.is-upcoming .skills-step-card { background: transparent; }
+.skills-step.is-done .skills-step-card { background: transparent; }
+.skills-step.is-done .skills-step-name { color: var(--t2); }
+.skills-step.is-current .skills-step-card { background: var(--accent-d); border-color: var(--accent); }
+.skills-step-head { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 52px; text-align: left; border-radius: 10px; }
+.skills-step-title { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.skills-step-name { font-size: 16px; font-weight: 600; line-height: 1.3; }
+.skills-step-state { font-size: 12px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--t2); }
+.skills-step.is-current .skills-step-state { color: var(--text); }
+.skills-std { font-size: 14px; line-height: 1.45; }
+.skills-std strong { font-weight: 600; }
+.skills-dose { display: flex; font-size: 13px; color: var(--t2); }
+.skills-tip { font-size: 13.5px; color: var(--t2); line-height: 1.45; padding-left: 10px; border-left: 2px solid var(--s4); }
+.skills-best { font-size: 13.5px; color: var(--t2); }
+.skills-best strong { color: var(--text); font-weight: 600; }
+.skills-now { display: flex; flex-direction: column; gap: 10px; margin-top: 4px; padding-top: 12px; border-top: 1px solid var(--border); }
+.skills-step-actions { display: flex; flex-direction: column; gap: 8px; }
+.skills-step-actions .btn { height: auto; min-height: 48px; padding-top: 8px; padding-bottom: 8px; text-align: center; line-height: 1.25; }
+.skills-step.is-current .skills-step-card .btn-secondary { background: var(--s3); }
+
+.skills-safety .bullets { gap: 8px; }
+
+/* ---------------------------------------------------------------- the sheets (placement, add to plan) */
+.skills-place { display: flex; flex-direction: column; gap: 14px; padding-top: 4px; }
+.skills-place-prog { display: flex; flex-direction: column; gap: 8px; }
+.skills-place-count { font-size: 12px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--t2); }
+.skills-place-q { font-size: 19px; font-weight: 600; line-height: 1.35; outline: none; }
+.skills-place-btns { display: flex; flex-direction: column; gap: 8px; }
+.skills-place-back { align-self: flex-start; padding-left: 8px; }
+.skills-result { display: flex; flex-direction: column; gap: 14px; }
+.skills-result-top { display: flex; align-items: center; gap: 14px; }
+.skills-result-main { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; min-width: 0; flex: 1; }
+.skills-result-main .skills-place-q { font-size: 20px; }
+.skills-why { font-size: 14px; color: var(--t2); line-height: 1.45; }
+.skills-why em { font-style: normal; color: var(--text); }
+.skills-result-kv .kv-row { flex-direction: column; align-items: stretch; gap: 3px; }
+.skills-result-kv .kv-val { text-align: left; font-weight: 400; line-height: 1.45; }
+
+.skills-add-lead { margin-bottom: 12px; line-height: 1.5; }
+.skills-add-lead strong { font-weight: 600; }
+.skills-days { display: flex; flex-direction: column; margin-top: 8px; }
+.skills-day { padding: 8px 0; align-items: center; }
+.skills-day + .skills-day { border-top: 1px solid var(--border); }
+.skills-day-name { display: block; font-weight: 600; font-size: 15px; }
+.skills-day-sub { display: block; font-size: 13px; color: var(--t2); line-height: 1.35; }
+.skills-day.is-off { cursor: default; }
+.skills-day.is-off .skills-day-name { color: var(--t2); }
+.skills-add-note { margin-top: 10px; }
+
+/* ---------------------------------------------------------------- narrow phones and desktop */
+@media (max-width: 359.98px) {
+  .skills-hero-name { font-size: 40px; }
+  .skills-card-name { font-size: 25px; }
+  .skills-step-card { padding: 10px 10px 12px; }
+  .skills-ladder .timeline-item { gap: 10px; }
+}
+@media (min-width: 960px) {
+  .skills-view .skills-hero-fig .fig-stage { min-height: 260px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .skills-view *, .skills-screen * { transition: none !important; }
+}

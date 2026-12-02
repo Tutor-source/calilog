@@ -1,0 +1,200 @@
+/* css/today.css: the Today screen (js/screens/today.js). Every selector is scoped under .today (the screen's root
+   element) or .today-sheet (the sheets the screen opens) or .today-pane (the desktop "up next" pane), so nothing leaks.
+   Colours come only from the tokens in styles.css; both themes are covered by those tokens. */
+
+.today{display:flex;flex-direction:column;gap:var(--gap);min-width:0}
+.today .screen-sub .today-sub2{display:block;margin-top:2px;font-weight:400;color:var(--t2)}
+.today .today-backrow{display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:13.5px;color:var(--t2);margin-top:-4px}
+.today .today-back{white-space:nowrap;gap:6px;padding:0 12px;flex-shrink:0}
+.today .today-top{display:flex;flex-direction:column;gap:var(--gap)}
+
+/* ---- week strip */
+.today .today-week{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:6px}
+.today .today-day{--mk:var(--teal);--mk-on:var(--bg);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;min-height:68px;padding:6px 0;
+  border-radius:14px;background:var(--s1);border:1px solid var(--border);color:var(--text);transition:background-color .15s,box-shadow .15s}
+.today .today-day:hover{background:var(--s2)}
+.today .today-day-dow{font-size:11px;font-weight:600;letter-spacing:.08em;color:var(--t2)}
+.today .today-day-num{font-family:var(--fd);font-size:23px;line-height:1;letter-spacing:.02em}
+.today .today-day-mark{width:14px;height:14px;border-radius:50%;display:grid;place-items:center;margin-top:2px}
+.today .today-day.is-today{box-shadow:inset 0 0 0 2px var(--accent);border-color:transparent}
+.today .today-day.is-today .today-day-dow{color:var(--accent)}
+.today .today-day.is-sel{background:var(--accent);border-color:var(--accent);color:var(--on-accent);box-shadow:none;--mk:var(--on-accent);--mk-on:var(--accent)}
+.today .today-day.is-sel .today-day-dow{color:var(--on-accent)}
+.today .st-done .today-day-mark{background:var(--mk);color:var(--mk-on)}
+.today .st-done .today-day-mark .icon{stroke-width:3.2}
+.today .st-partial .today-day-mark{border:2px solid var(--mk);background:linear-gradient(90deg,var(--mk) 50%,transparent 50%)}
+.today .st-planned .today-day-mark{border:2px solid var(--t2)}
+.today .st-missed .today-day-mark{width:10px;height:10px;margin:4px 2px 2px;background:var(--mixed)}
+.today .st-rest .today-day-mark{width:10px;height:2px;border-radius:2px;margin:8px 0 4px;background:var(--t2);opacity:.6}
+.today .today-day.is-sel.st-planned .today-day-mark{border-color:var(--on-accent)}
+.today .today-day.is-sel.st-missed .today-day-mark,.today .today-day.is-sel.st-rest .today-day-mark{background:var(--on-accent)}
+
+/* ---- day card */
+.today .today-daycard{display:flex;flex-direction:column;gap:12px}
+.today .today-daycard-main{display:flex;align-items:center;gap:14px}
+.today .today-daycard-text{flex:1;min-width:0;display:flex;flex-direction:column;gap:8px}
+.today .today-daycard-tags{display:flex;align-items:center;flex-wrap:wrap;gap:6px 10px}
+.today .today-daycard-meta{font-size:13px;color:var(--t2);font-weight:500}
+.today .today-daycard-ring{display:flex;flex-direction:column;align-items:center;gap:4px;flex-shrink:0}
+.today .today-ring-label{font-size:10.5px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;color:var(--t2)}
+.today .today-flex{font-size:14px;color:var(--t2);line-height:1.45}
+.today .today-flex-warn{color:var(--text);font-weight:600}
+.today .today-rule{font-size:13px;color:var(--t2);line-height:1.45;padding-top:12px;border-top:1px solid var(--border)}
+.today .today-rule-k{display:block;font-size:10.5px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;margin-bottom:3px}
+.today .today-restnote{font-size:15px;line-height:1.5}
+.today .today-anyway{margin-left:-10px}
+.today .today-daycard-acts{margin-top:4px}
+
+/* ---- welcome */
+.today .today-welcome{display:flex;flex-direction:column;gap:12px;background:var(--accent-d);border-color:var(--accent-g)}
+.today .today-welcome .card-head{margin:-6px -8px 0 0}
+.today .today-welcome-lead{font-size:15px;line-height:1.5}
+.today .today-welcome .bullets{font-size:14px}
+.today .today-welcome-rir{font-size:14px;color:var(--t2)}
+.today .today-welcome-link{margin-left:-10px}
+
+/* ---- golden rule (slim, dismissible) */
+.today .today-golden{align-items:center;padding:6px 4px 6px 14px;font-size:13.5px}
+.today .today-golden > .icon{margin-top:0;color:var(--blue)}
+.today .today-golden .banner-text{padding:4px 0}
+
+/* ---- groups */
+.today .today-group{display:flex;flex-direction:column;gap:var(--gap);min-width:0}
+.today .today-group .section-title{margin-bottom:0}
+.today .today-empty{margin-top:4px}
+
+/* ---- routine and drill rows */
+.today .today-routine-head{display:flex;align-items:center;gap:4px;padding-right:8px}
+.today .today-routine-toggle{flex:1;min-width:0;display:flex;align-items:center;gap:12px;min-height:64px;padding:8px 4px 8px 12px;text-align:left;border-radius:var(--r-card) 0 0 var(--r-card)}
+.today .today-routine-toggle:hover .list-row-title{text-decoration:underline;text-decoration-color:var(--t3);text-underline-offset:3px}
+.today .today-chev{color:var(--t2);display:flex;transition:transform .2s var(--ease)}
+.today .today-routine-toggle[aria-expanded="true"] .today-chev{transform:rotate(180deg)}
+.today .today-tickwrap{width:44px;height:44px;display:grid;place-items:center;flex-shrink:0}
+.today .today-routine-note{font-size:13.5px;color:var(--t2);line-height:1.45;padding:0 16px 14px 72px;margin-top:-4px}
+.today .today-routine.is-ticked .today-routine-head .list-row-title{color:var(--t2);text-decoration:line-through;text-decoration-color:var(--t3)}
+.today .today-drills{border-top:1px solid var(--border);padding:6px 0 0}
+.today .today-drill{display:flex;align-items:center;gap:12px;padding:6px 8px 6px 16px}
+.today .today-drill + .today-drill{box-shadow:inset 0 1px 0 var(--border)}
+.today .today-drill-thumb{width:40px;height:40px;border-radius:10px;overflow:hidden;background:var(--s2);display:grid;place-items:center;flex-shrink:0}
+.today .today-drill-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px;padding:4px 0}
+.today .today-link{position:relative;align-self:flex-start;text-align:left;font-size:15px;font-weight:500;line-height:1.3;color:var(--text)}
+.today .today-link::after{content:'';position:absolute;left:-4px;right:-4px;top:-10px;bottom:-10px}
+.today .today-link:hover{text-decoration:underline;text-underline-offset:3px}
+.today .today-drill-sub{font-size:13px;color:var(--t2);line-height:1.4}
+.today .today-drill.is-ticked .today-link{color:var(--t2)}
+.today .today-drills-foot{padding:8px 16px 14px;display:flex;justify-content:flex-end}
+
+/* ---- exercise card */
+.today .today-ex{display:flex;flex-direction:column;gap:12px;padding:14px}
+.today .today-ex-head{display:flex;align-items:flex-start;gap:12px}
+.today .today-ex-thumb{width:52px;height:52px;border-radius:12px;overflow:hidden;background:var(--s2);display:grid;place-items:center;flex-shrink:0}
+.today .today-ex-titles{flex:1;min-width:0;display:flex;flex-direction:column;align-items:flex-start;gap:3px;padding-top:2px}
+.today .today-ex-name{position:relative;font-size:17px;font-weight:600;line-height:1.25;text-align:left;color:var(--text)}
+.today button.today-ex-name::after{content:'';position:absolute;left:-4px;right:-4px;top:-10px;bottom:-8px}
+.today button.today-ex-name:hover{text-decoration:underline;text-decoration-color:var(--t3);text-underline-offset:3px}
+.today .today-ex-target{font-size:13px;color:var(--t2);line-height:1.4}
+.today .today-ex-badges{display:flex;flex-wrap:wrap;gap:6px;margin-top:3px}
+.today .today-ex-more{margin:-6px -8px 0 0}
+.today .today-ex-how{font-size:13.5px;color:var(--t2);line-height:1.45;overflow-wrap:anywhere}
+.today .today-ex-note,.today .today-ex-last,.today .today-quiet{display:flex;align-items:flex-start;gap:8px;font-size:13.5px;line-height:1.45;color:var(--t2)}
+.today .today-ex-note{color:var(--text)}
+.today .today-ex-note .icon,.today .today-ex-last .icon,.today .today-quiet .icon{flex-shrink:0;margin-top:2px;color:var(--t2)}
+.today .today-ex-note span{white-space:pre-wrap}
+
+.today .today-sets{display:flex;flex-direction:column;gap:8px;container-type:inline-size}
+.today .today-sets-head{padding:0 10px}
+.today .today-set{background:var(--bg);padding:10px;column-gap:8px;row-gap:10px;grid-template-columns:26px minmax(0,1fr) 44px}
+.today .today-set.has-watch{grid-template-columns:26px minmax(0,1fr) 44px 44px;grid-template-areas:"num value watch done" "rir rir rir rir"}
+.today .today-set.is-done{background:var(--accent-d);border-color:var(--accent-g)}
+.today .today-set .setrow-rir-label{width:26px}
+.today .today-watch{grid-area:watch;width:44px;height:44px;border-radius:12px;color:var(--text)}
+.today .today-set.is-done .today-watch{background:var(--s3)}
+.today .today-set .stepper-input.is-suggested{color:var(--t2)}
+.today .today-set .stepper-btn .icon{stroke-width:2}
+
+.today .today-ex-tools{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.today .today-pain{gap:6px}
+.today .today-pain[aria-pressed="true"]{background:var(--red-d);border-color:var(--red);color:var(--red)}
+.today .today-banner{align-items:flex-start}
+.today .today-banner-acts{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.today .today-banner-acts .btn{margin:0}
+.today .today-ex.is-skipped{opacity:.62;gap:8px}
+.today .today-ex-skipline{display:flex;align-items:center;justify-content:space-between;gap:10px;padding-left:64px;font-size:14px}
+.today .today-ex-skipline .btn{margin-right:-6px}
+
+/* ---- foot */
+.today .today-foot{display:flex;flex-direction:column;gap:16px;margin-top:14px}
+.today .today-note .textarea{min-height:88px}
+
+/* ---- finished */
+.today .today-complete{align-items:flex-start}
+.today .today-ok{color:var(--teal);display:flex}
+.today .today-prewrap{white-space:pre-wrap;line-height:1.5}
+
+/* ---- future preview */
+.today.is-future .today-group .list-row{min-height:60px}
+
+/* ---- phones */
+@media (max-width:359.98px){
+  .today .today-week{gap:4px}
+  .today .today-day{min-height:62px;border-radius:12px}
+  .today .today-day-num{font-size:20px}
+  .today .today-ex{padding:12px}
+  .today .today-set{padding:8px;column-gap:6px}
+  .today .today-set .stepper-sm .stepper-btn{width:38px}
+  .today .today-set .chip-group.rir .chip{font-size:17px}
+}
+
+/* ---- desktop: a deliberate main column */
+@media (min-width:960px){
+  .today .today-week{gap:8px}
+  .today .today-day{min-height:76px}
+  .today .today-day-num{font-size:26px}
+  .today .today-ex{padding:18px 20px;gap:14px}
+  .today .today-foot{flex-direction:row;flex-wrap:wrap;align-items:flex-start}
+  .today .today-foot .today-note{flex:1 1 100%}
+  .today .today-foot .today-add{flex:1}
+  .today .today-foot .today-finish{flex:1}
+}
+
+/* ---- sheets opened by the Today screen */
+.today-sheet{display:flex;flex-direction:column;gap:12px}
+.today-sheet .today-sheet-text{font-size:15px;line-height:1.5}
+.today-sheet.today-menu{gap:0}
+.today-sheet .today-menu-row{gap:14px;padding:10px 4px;min-height:60px}
+.today-sheet .today-menu-icon{width:38px;height:38px;border-radius:12px;background:var(--s3);color:var(--text);display:grid;place-items:center;flex-shrink:0}
+.today-sheet .today-menu-row.is-danger .pick-row-label,.today-sheet .today-menu-row.is-danger .today-menu-icon{color:var(--red)}
+.today-sheet .today-search{position:relative;display:block}
+.today-sheet .today-search > .icon{position:absolute;left:14px;top:50%;margin-top:-9px;color:var(--t2);pointer-events:none}
+.today-sheet .today-search .input{padding-left:42px}
+.today-sheet .chip-group.scroll{margin:0 -18px;padding:0 18px}
+.today-sheet .today-addlist .list-row{background:var(--s1)}
+.today-sheet .today-addlist .list-row[hidden]{display:none}
+.today-sheet .today-addlist .list-row-chev{color:var(--accent)}
+.today-sheet .today-catname::before{content:'';display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--cat);margin-right:5px;vertical-align:1px}
+.today-sheet .today-target-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.today-sheet .today-target-msg{font-size:13.5px;padding:10px 12px;border-radius:10px;background:var(--red-d);color:var(--text)}
+.today-sheet .today-sheet-note{min-height:120px}
+.today-sheet.today-summary .stats{margin-top:4px}
+.today-sheet .stats > .stat{background:var(--s1)}
+.today-sheet .today-sum-sec{display:flex;flex-direction:column;gap:2px;margin-top:6px}
+.today-sheet .today-sum-hint{font-size:13px;color:var(--t2);margin-top:8px}
+
+/* ---- desktop pane: up next */
+.today-pane{display:flex;flex-direction:column;gap:16px;min-width:0}
+.today-pane .card-title{margin-bottom:6px}
+.today-pane .today-pane-title{font-family:var(--fd);font-weight:400;font-size:36px;line-height:1;letter-spacing:.02em;text-transform:uppercase}
+.today-pane .today-pane-sub{font-size:14px;color:var(--t2);margin-top:6px}
+.today-pane .today-pane-fig{border-radius:var(--r-card);background:var(--s1);border:1px solid var(--border);overflow:hidden}
+.today-pane .today-pane-how p{font-size:14px;line-height:1.5}
+.today-pane .bullets{font-size:14px}
+
+/* ---- wide cards (desktop main column): one line per set */
+@container (min-width:600px){
+  .today .today-set{grid-template-columns:30px minmax(0,210px) 44px minmax(0,1fr);grid-template-areas:"num value done rir";column-gap:12px;padding:10px 12px}
+  .today .today-set.has-watch{grid-template-columns:30px minmax(0,210px) 44px 44px minmax(0,1fr);grid-template-areas:"num value watch done rir"}
+  .today .today-set .setrow-rir{padding-left:12px;border-left:1px solid var(--border)}
+  .today .today-sets-head{display:none}
+}
+
+@media (prefers-reduced-motion:reduce){.today .today-chev,.today .today-day{transition:none}}
