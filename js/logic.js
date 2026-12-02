@@ -33,6 +33,13 @@
  *  programme(plans, id?) -> Programme | null        the user's copy; the active one when id is omitted
  *  dayFor(plans, dateStr, programmeId?) -> { programme, day } | null
  *      weekly: the day whose dow matches the date. flex: its single session day. Active programme unless given.
+ *  firstDay(plans, programmeId?) -> 0..6 | null     the weekday (0 = Sunday) of a weekly programme's first day (days[0]);
+ *      null for a flex programme or one without days.
+ *  setFirstDay(plans, programmeId, dow) -> boolean  moves the whole week of a weekly programme so that its first day
+ *      falls on weekday dow; every day keeps its distance to the first one. true = something changed, save plans.
+ *      Anything else (flex programme, unknown id, dow not a whole number 0..6, already there) changes nothing: false.
+ *      A move also replaces the two notes of an older stored plan that name a weekday ("Shorter than Monday.") with
+ *      the wording the library has now, wherever a note still reads exactly as the library wrote it.
  *  findItem(plans, slot) -> { programme, day, item, index } | null      searches both programmes (slots are unique)
  *  swapExercise(plans, slot, newExerciseId, { allMatching?: false, exercise? }) -> [slot, ...]
  *      Replaces the exercise in that slot (and with allMatching in every slot of the SAME programme that currently has
@@ -51,7 +58,8 @@
  *  removeItem(plans, slot) -> boolean
  *  updateItem(plans, slot, patch) -> Item | null     shallow merge of patch (arrays/objects copied); slot cannot change
  *  moveItem(plans, slot, delta) -> boolean           moves within its day; false when it would leave the list or delta is 0
- *  resetProgramme(plans, programmeId) -> Programme | null     back to the CaliLib default (deep copy, keeping slotSeq); null if unknown id
+ *  resetProgramme(plans, programmeId) -> Programme | null     back to the CaliLib default (deep copy, keeping slotSeq
+ *      and the weekday the week starts on, see setFirstDay); null if unknown id
  *
  * Sessions
  *  resolveDay(day) -> [ entry ]
@@ -115,8 +123,9 @@
  *  weekOf(sessions, plans, dateStr, { since? }) -> { start, days: [7 x { date, dow, isToday, planned: {title,type}|null,
  *                                                    sessionIds, status }], done, planned }
  *      dateStr is "today". start = that week's Monday. Days run Monday to Sunday. sessionIds = counted sessions that day.
- *      status: 'done'    a session finished, or a session following the planned day at >= 80% (pct), or any counted
- *                        session on a day with no planned training
+ *      status: 'done'    a session finished, or an unfinished one at >= 80% (pct) of the plan day it follows (its own
+ *                        dayId, whichever weekday that day falls on now), or any counted session on a day with no
+ *                        planned training
  *              'partial' a counted session that is neither (an unfinished one under 80%, or a free session on a planned day)
  *              'planned' a planned training day that is today or later with nothing logged
  *              'missed'  a planned training day before today with nothing logged
@@ -235,6 +244,45 @@
     if (dow === null) return null;
     for (var i = 0; i < days.length; i++) {
       if (days[i] && days[i].dow === dow) return { programme: p, day: days[i] };
+    }
+    return null;
+  }
+
+  function isDow(v) { return isNum(v) && v === Math.floor(v) && v >= 0 && v <= 6; }
+  function firstDay(plans, programmeId) {
+    var p = programme(plans, programmeId);
+    if (!p || p.schedule !== 'weekly') return null;
+    var days = arr(p.days);
+    return days.length && isObj(days[0]) && isDow(days[0].dow) ? days[0].dow : null;
+  }
+  /* Two notes of the home week used to name a weekday. That is only true while the week starts on Monday, so a move
+     replaces them with what the library says now. Nothing else in a plan the user already has is ever reworded. */
+  var WEEKDAY_NOTES = [
+    ['Shorter than Monday. Quality only.', 'Shorter than in Skill A. Quality only.'],
+    ['Try for 1 more rep than Tuesday.', 'Try for 1 more rep than on your pull + legs day.']
+  ];
+  function setFirstDay(plans, programmeId, dow) {
+    var from = firstDay(plans, programmeId);
+    if (from === null || !isDow(dow) || dow === from) return false;
+    var shift = (dow - from + 7) % 7;
+    arr(programme(plans, programmeId).days).forEach(function (d) {
+      if (!isObj(d)) return;
+      if (isDow(d.dow)) d.dow = (d.dow + shift) % 7;
+      arr(d.items).forEach(function (it) {
+        if (!isObj(it)) return;
+        WEEKDAY_NOTES.forEach(function (n) { if (it.note === n[0]) it.note = n[1]; });
+      });
+    });
+    return true;
+  }
+  /* The plan day with this id, in whichever programme it is (day ids are unique across programmes). */
+  function dayById(plans, id) {
+    var progs = allProgrammes(plans);
+    for (var a = 0; a < progs.length; a++) {
+      var days = arr(progs[a].days);
+      for (var b = 0; b < days.length; b++) {
+        if (isObj(days[b]) && days[b].id === id) return days[b];
+      }
     }
     return null;
   }
@@ -435,8 +483,10 @@
     if (!isObj(plans.programmes)) plans.programmes = {};
     var old = plans.programmes[programmeId];
     var seq = isObj(old) && isObj(old.slotSeq) ? clone(old.slotSeq) : null;
+    var first = firstDay(plans, programmeId);
     plans.programmes[programmeId] = clone(lib);
     if (seq) plans.programmes[programmeId].slotSeq = seq;      // retired added slots stay retired
+    if (first !== null) setFirstDay(plans, programmeId, first);  // the week keeps starting on the weekday that was chosen
     return plans.programmes[programmeId];
   }
 
@@ -881,13 +931,16 @@
     return map;
   }
 
-  function dayStatus(date, today, planned, planDay, list, since) {
+  function dayStatus(date, today, planned, plans, list, since) {
     if (list.length) {
       if (!planned || planned.type === 'rest') return 'done';
       var best = 'partial';
       list.forEach(function (s) {
         var ok = s.finishedAt != null && isNum(s.finishedAt);
-        if (!ok && s.dayId && planDay && s.dayId === planDay.id) ok = sessionStats(s, planDay).pct >= 0.8;
+        /* An unfinished session is measured against the plan day it follows, not against the day the plan now has
+           on that date: after the week was moved those differ for every earlier date. */
+        var own = !ok && s.dayId ? dayById(plans, s.dayId) : null;
+        if (own) ok = sessionStats(s, own).pct >= 0.8;
         if (ok) best = 'done';
       });
       return best;
@@ -915,7 +968,7 @@
       }
       var planned = planDay ? { title: planDay.title, type: planDay.type } : null;
       var list = byDate[date] || [];
-      var status = dayStatus(date, dateStr, planned, planDay, list, since);
+      var status = dayStatus(date, dateStr, planned, plans, list, since);
       out.days.push({
         date: date, dow: dowOf(date), isToday: date === dateStr, planned: planned,
         sessionIds: list.map(function (s) { return s.id; }), status: status
@@ -977,7 +1030,7 @@
   /* ------------------------------------------------------------------ export ---- */
 
   root.CaliLogic = {
-    ensurePlans: ensurePlans, programme: programme, dayFor: dayFor, findItem: findItem,
+    ensurePlans: ensurePlans, programme: programme, dayFor: dayFor, firstDay: firstDay, setFirstDay: setFirstDay, findItem: findItem,
     swapExercise: swapExercise, addItem: addItem, removeItem: removeItem, updateItem: updateItem,
     moveItem: moveItem, resetProgramme: resetProgramme,
     resolveDay: resolveDay, newSession: newSession, blankSession: blankSession, addExercise: addExercise,

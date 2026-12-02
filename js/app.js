@@ -128,10 +128,13 @@
  *
  * SETTINGS AND THEME
  *   CaliApp.settings.open({ section? })   the settings sheet; section 'sync' scrolls to the GitHub part. Sections:
- *       Programme (Home week / Gym week -> plans.active, saved, refresh), Plan start date (settings.startedOn),
+ *       Programme (Home week / Gym week -> plans.active, saved, refresh), Plan start date (settings.startedOn, and
+ *       for a weekly programme the weekday its first session falls on -> CaliLogic.setFirstDay, plans saved),
  *       Appearance (Night / Dawn), Rest timer sound (settings.restSound), Sync with GitHub (status, owner / repo /
  *       branch / token form, Save and test, Sync now, Disconnect), Your data (Export JSON, Import with merge or
- *       replace, Reset the active programme), About.
+ *       replace, Reset the active programme), About. Opening it starts CaliStore.pull() (plans and settings are
+ *       saved whole, newest wins: a change made here should build on what the other device saved), and while it is
+ *       open the programme, start date and weekday rows follow a store 'change'.
  *   CaliApp.theme.get() -> 'night' | 'dawn';  CaliApp.theme.set(name)   localStorage 'calilog_theme', applied as
  *       html[data-theme] (Night removes the attribute), updates meta theme-color, emits 'theme'.
  *   Sync indicator: a thin banner at the top of the main column (phones) / a row at the bottom of the rail
@@ -161,10 +164,20 @@
  *     find(dateStr) -> Session | null
  *         day = CaliLogic.dayFor(plans, dateStr).day. If the day has items: the most recently updated live session
  *         on that date with dayId === day.id. If it has none (a rest day, or no plan day): the most recently updated
- *         live session on that date with dayId null. If nothing matched and the date is before today: the most
- *         recently updated live session on that date whatever its dayId (history stays reachable after the programme
- *         was switched). For today and future dates an unfinished plan session is first brought in step with the plan
- *         through CaliLogic.syncSession and saved when that changed it. An invalid date gives null.
+ *         live session on that date with dayId null. That is the whole rule while the plan's week stays where it
+ *         is. A weekly programme's week can be moved (CaliLogic.setFirstDay), on this device or on another one, and
+ *         the day planned for a date is then a different one. So when the match is missing or has nothing in it
+ *         (CaliLogic.isEmpty), a session that this programme, or no plan day, already has on the date stays the
+ *         date's session: the most recently updated one with something in it, else the match, else the most
+ *         recently updated one of them that holds an exercise. Neither logged sets nor numbers entered and not
+ *         ticked yet leave Today that way, and no tick starts a second session; Today offers the session the plan
+ *         now has ("Start that session", which opens it through todaySessionId until something is logged in it).
+ *         A session of the other programme stays out, so switching programme still gives today a session of its
+ *         own. If still nothing
+ *         matched and the date is before today: the most recently updated live session on that date whatever its
+ *         dayId (history stays reachable after the programme was switched). For today and future dates an unfinished
+ *         plan session that follows the day now planned is first brought in step with the plan through
+ *         CaliLogic.syncSession and saved when that changed it. An invalid date gives null.
  *     ensure(dateStr) -> Session   find(); if none, creates one (CaliLogic.newSession for a day with items,
  *         blankSession otherwise; id CaliStore.uid('s'), now Date.now()), saves it and returns it. Throws on an
  *         invalid date.
@@ -1291,7 +1304,8 @@
   }
 
   /* ============================================================== settings */
-  const settingsUi = { handle: null, update: null };
+  const settingsUi = { handle: null, update: null, follow: null };
+  const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
   const PROG_DESC = {
     home: 'Seven set days at home: skill, strength, mobility and a rest day.',
     gym: 'One session you repeat 2\u20133 times a week, around your gym days.'
@@ -1321,6 +1335,13 @@
     <button type="button" class="btn btn-plain btn-sm" data-action="startToday">Today</button>
   </div>
   <p class="set-desc" data-ref="weekline"></p>
+  <div class="set-sub" data-ref="firstday" hidden>
+    <p class="field-label" id="set-firstday-label">First session of the week falls on</p>
+    <div class="seg seg-7" role="group" aria-labelledby="set-firstday-label">${[1, 2, 3, 4, 5, 6, 0].map(d => html`<button type="button" class="seg-btn" data-action="firstday" data-id="${String(d)}" aria-label="${DAY_NAMES[d]}" aria-pressed="false">${DAY_NAMES[d].slice(0, 3)}</button>`)}</div>
+    <p class="set-desc" data-ref="firstdayline"></p>
+    <p class="set-desc">The whole week moves at once, so today's session may change too. Days you have already logged keep what you did.</p>
+    <p class="set-msg" data-ref="firstdaynote" role="status" hidden></p>
+  </div>
 </section>
 <section class="set-section" data-sec="appearance">
   <h3 class="set-section-title">Appearance</h3>
@@ -1371,12 +1392,35 @@
     const ref = n => el.querySelector('[data-ref="' + n + '"]');
     const msg = (text, kind) => { const m = ref('syncmsg'); m.hidden = !text; m.textContent = text || ''; m.className = 'set-msg' + (kind ? ' is-' + kind : ''); };
     const weekLine = () => {
-      const so = store.data.settings.startedOn;
+      const so = logic.dowOf(store.data.settings.startedOn) === null ? null : store.data.settings.startedOn;   // not a date: as if not set
       const n = so ? logic.weekNumber(store.data.settings, today()) : null;
       ref('weekline').textContent = !so ? 'Set the day you started, so the app knows which week of the plan you are in.'
         : n ? 'You are in week ' + n + ' of your plan.' : 'Your plan starts on ' + fmt.date(so, 'long') + '.';
     };
     weekLine();
+    // The weekday the week's first session falls on (weekly programmes only), and the week that follows from it.
+    const firstDayUi = () => {
+      const box = ref('firstday');
+      const first = logic.firstDay(store.data.plans);
+      box.hidden = first === null;
+      if (first === null) return;
+      box.querySelectorAll('[data-action="firstday"]').forEach(x => x.setAttribute('aria-pressed', String(Number(x.getAttribute('data-id')) === first)));
+      const p = logic.programme(store.data.plans);
+      /* Only days with a real weekday are listed, and a day without a named type is called a session: a damaged plan
+         (a hand-edited backup, a bad sync file) must never keep Settings, where it can be reset, from opening. */
+      const real = d => !!d && typeof d === 'object' && Number.isInteger(d.dow) && d.dow >= 0 && d.dow <= 6;
+      const week = (Array.isArray(p.days) ? p.days : []).filter(real).sort((a, b) => ((a.dow - first + 7) % 7) - ((b.dow - first + 7) % 7));
+      ref('firstdayline').textContent = 'Your week: ' + week.map(d => DAY_NAMES[d.dow].slice(0, 3) + ' ' + (typeof d.type === 'string' && d.type ? d.type : 'session')).join(', ') + '.';
+      /* "Week 2", "Week 3" ... begin on the weekday of the plan start date, the sessions on the weekday chosen here.
+         Nothing forces the two to agree, so say it when they do not. */
+      const startDow = logic.dowOf(store.data.settings.startedOn);
+      const note = ref('firstdaynote');
+      note.hidden = startDow === null || startDow === first;
+      note.textContent = note.hidden ? '' : 'Your plan start date is a ' + DAY_NAMES[startDow] + ', but the first session is on ' + DAY_NAMES[first] +
+        '. Make them match (set the start date to a ' + DAY_NAMES[first] + ', or choose ' + DAY_NAMES[startDow].slice(0, 3) +
+        ' here) and each week of your plan begins with its first session.';
+    };
+    firstDayUi();
     settingsUi.update = () => {
       const l = syncLine(syncStatus());
       const box = ref('syncline');
@@ -1384,10 +1428,25 @@
       box.className = 'set-status ' + l.cls;
       ref('synctext').textContent = l.text;
     };
+    /* The plan and the start date can change while this sheet is open (a pull from the other device, another tab of
+       the app). The rows that show them follow, so that a press never acts on what is no longer true. */
+    settingsUi.follow = () => {
+      if (!el.isConnected) return;
+      const id = store.data.plans.active === 'gym' ? 'gym' : 'home';
+      el.querySelectorAll('[data-action="prog"]').forEach(x => x.setAttribute('aria-pressed', String(x.getAttribute('data-id') === id)));
+      const r = el.querySelector('[data-action="reset"]');
+      if (r) r.textContent = 'Reset ' + progName(id) + ' to its default';
+      const date = ref('started'), started = store.data.settings.startedOn || '';
+      if (date.value !== started) date.value = started;     // (the field keeps the focus after a date was picked)
+      ref('sound').checked = store.data.settings.restSound !== false;
+      weekLine();
+      firstDayUi();
+    };
     const setStart = v => {
       store.data.settings.startedOn = v || null;
       store.save('settings');
       weekLine();
+      firstDayUi();
       refresh();
     };
     ref('started').addEventListener('change', e => setStart(parts(e.target.value) ? e.target.value : null));
@@ -1434,10 +1493,19 @@
         el.querySelectorAll('[data-action="prog"]').forEach(x => x.setAttribute('aria-pressed', String(x === b)));
         const r = el.querySelector('[data-action="reset"]');
         if (r) r.textContent = 'Reset ' + progName(id) + ' to its default';
+        firstDayUi();
         refresh();
         toast('Switched to ' + progName(id));
       },
       startToday() { const v = today(); ref('started').value = v; setStart(v); },
+      firstday(b) {
+        const dow = Number(b.getAttribute('data-id'));
+        if (!logic.setFirstDay(store.data.plans, store.data.plans.active, dow)) return;
+        store.save('plans');
+        firstDayUi();
+        refresh();
+        toast('Your week now starts on ' + DAY_NAMES[dow]);
+      },
       theme(b) {
         theme.set(b.getAttribute('data-id'));
         el.querySelectorAll('[data-action="theme"]').forEach(x => x.setAttribute('aria-pressed', String(x === b)));
@@ -1500,6 +1568,7 @@
             if (!yes) return;
             logic.resetProgramme(store.data.plans, id);
             store.save('plans');
+            if (el.isConnected) firstDayUi();
             refresh();
             toast(progName(id) + ' is back to its default');
           });
@@ -1558,9 +1627,13 @@
       if (settingsUi.handle) { settingsUi.handle.close(); }
       const h = sheet({
         title: 'Settings', body: settingsBody, wide: true,
-        onClose() { if (settingsUi.handle === h) { settingsUi.handle = null; settingsUi.update = null; } }
+        onClose() { if (settingsUi.handle === h) { settingsUi.handle = null; settingsUi.update = null; settingsUi.follow = null; } }
       });
       settingsUi.handle = h;
+      /* The plan and the settings are each saved as one whole object, and the newest copy wins on every device. So
+         look at what the other device saved before anything is changed here: a change then builds on it instead of
+         replacing it. (Nothing happens without sync, offline, or while the GitHub sign-in is refused.) */
+      try { const st = S(); if (st && typeof st.pull === 'function') Promise.resolve(st.pull()).catch(() => { /* the sync line reports it */ }); } catch (e) { /* no sync */ }
       if (o && o.section) {
         const sec = h.body.querySelector('[data-sec="' + o.section + '"]');
         if (sec) setTimeout(() => sec.scrollIntoView({ block: 'start', behavior: reduceMotion() ? 'auto' : 'smooth' }), 60);
@@ -1760,11 +1833,25 @@
     const list = store.sessions().filter(s => s.date === dateStr);
     const pin = appState.todaySessionId ? list.find(s => s.id === appState.todaySessionId) : null;
     if (pin) return pin;
-    const hit = logic.dayFor(store.data.plans, dateStr);
+    const plans = store.data.plans;
+    const hit = logic.dayFor(plans, dateStr);
     const day = hit && hit.day && Array.isArray(hit.day.items) && hit.day.items.length ? hit.day : null;
     let found = day ? newestSession(list.filter(s => s.dayId === day.id))
       : newestSession(list.filter(s => s.dayId == null));
     const future = dateStr >= today();
+    if (!found || logic.isEmpty(found)) {
+      /* The week can be moved (CaliLogic.setFirstDay), on this device or on another one that syncs, and the day
+         planned for a date is then a different one. A session that this programme, or no plan day, already has on
+         the date stays the date's session: one with something logged in it first, then the match above, then any
+         other. So neither logged sets nor numbers entered and not ticked yet leave Today, and no tick starts a
+         second session. Today offers the session the plan now has (its "Start that session"). */
+      const prog = logic.programme(plans);
+      if (prog && prog.schedule === 'weekly') {
+        const mine = list.filter(s => s.dayId == null || (prog.id != null && s.programmeId === prog.id));
+        /* "any other" must at least hold an exercise: an extra session begun and left without one has nothing to keep */
+        found = newestSession(mine.filter(s => !logic.isEmpty(s))) || found || newestSession(mine.filter(s => Array.isArray(s.items) && s.items.length > 0));
+      }
+    }
     if (!found && !future) found = newestSession(list);
     if (found && future && day && found.dayId === day.id && logic.syncSession(found, day)) found = sessionSave(found);
     return found;
@@ -1836,7 +1923,7 @@
       st.hist[0] = location.hash;
       applyRoute();
       if (store && typeof store.on === 'function') {
-        store.on('change', () => refresh());
+        store.on('change', () => { refresh(); if (settingsUi.follow) settingsUi.follow(); });
         store.on('sync', () => updateSync());
       }
       updateSync();

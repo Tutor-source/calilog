@@ -7,7 +7,8 @@
  *   Header (Today or the weekday, long date, programme · day title) · a Monday-to-Sunday week strip (CaliLogic.weekOf,
  *   tap a day to select it, "Back to today" chip) · a day card (type tag, minutes, sets-done ring once logging has
  *   started; in a flex "gym" week: "Session N of 2–3 this week. Last session ..." plus the How often rule; on a rest
- *   day its note and "Log something anyway") · a first-time welcome card (no sessions at all) · the golden rule
+ *   day its note and "Log something anyway"; when the week was moved after today's session was started: "Your plan
+ *   changed. Today's plan is now <title>." with "Start that session") · a first-time welcome card (no sessions at all) · the golden rule
  *   (dismissible for the day) · the session grouped by block (Warm-up, Skill, Strength, Core, Mobility, Cool-down):
  *   routine rows (expand to tick single drills, "Tick all"), drill tick rows, exercise cards (set rows with stepper,
  *   stopwatch for holds, RIR chips, done tick; Add set / Remove set; Pain toggle with back-off advice; move-up
@@ -154,11 +155,20 @@
       } else srcDay = null;
     }
     const planDay = hit ? hit.day : null;
-    const showDay = srcDay || planDay;
+    const hasPlan = !!(planDay && Array.isArray(planDay.items) && planDay.items.length);
+    /* A session that follows no plan day, on a date that has a planned session (the week was moved after it was
+       logged, or it is a second session of that date opened from Progress), is shown as what it is: an extra
+       session, not under the planned day's title, type and minutes. */
+    const showDay = session && !srcDay && hasPlan ? null : (srcDay || planDay);
+    /* opened on purpose ("Edit this session", "Start that session"). A pin left from another date does not count. */
+    const pinned = !!session && A.state.todaySessionId === session.id;
     const sessions = store.sessions();
     const m = {
       today, date, plans, programme, planDay, srcDay, showDay, session, sessions,
       isToday: date === today, future: date > today,
+      /* The week was moved after today's session was started. CaliApp.session.find keeps that session as today's,
+         so the session the plan now has today is offered in the day card (handlers.planDay) instead of being lost. */
+      planInstead: date === today && session && !pinned && hasPlan && session.dayId !== planDay.id ? planDay : null,
       finished: !!(session && session.finishedAt != null),
       isRest: !!(showDay && (!Array.isArray(showDay.items) || !showDay.items.length)) && !session,
       settings: store.data.settings || {}
@@ -321,12 +331,19 @@
   }
 
   /* ----- day card */
+  /* the session the plan has today, when the one on screen is another (see planInstead in model()) */
+  function instead(m) {
+    if (!m.planInstead) return '';
+    return html`<div class="today-instead"><p class="today-rule"><span class="today-rule-k">Your plan changed</span>Today's plan is now <strong>${m.planInstead.title}</strong>.</p>
+      <div><button type="button" class="btn btn-plain btn-sm today-anyway" data-action="planDay" data-k="planday" aria-label="${'Start that session: ' + m.planInstead.title}">${icon('plus', 16)}Start that session</button></div></div>`;
+  }
   function dayCard(m) {
     const d = m.showDay;
     if (!d) {
       return html`<section class="card today-daycard"><div class="card-heading">${m.session ? 'Extra session' : 'No plan for this day'}</div>
         <p class="card-sub">${m.session ? 'Logged outside your plan.' : 'Choose a programme in Settings, or log a session of your own.'}</p>
-        ${m.session || m.future ? '' : html`<div class="btn-row today-daycard-acts"><button type="button" class="btn btn-secondary btn-sm" data-action="settings">${icon('settings', 16)}Settings</button><button type="button" class="btn btn-plain btn-sm" data-action="logAnyway">Log something anyway</button></div>`}</section>`;
+        ${m.session || m.future ? '' : html`<div class="btn-row today-daycard-acts"><button type="button" class="btn btn-secondary btn-sm" data-action="settings">${icon('settings', 16)}Settings</button><button type="button" class="btn btn-plain btn-sm" data-action="logAnyway">Log something anyway</button></div>`}
+        ${instead(m)}</section>`;
     }
     const type = DAY_TYPE[d.type] || DAY_TYPE.skill;
     const isRest = !Array.isArray(d.items) || !d.items.length;
@@ -348,6 +365,7 @@
       </div>
       ${flex ? html`<p class="today-rule"><span class="today-rule-k">How often</span>${L().RULES.howOften}</p>` : ''}
       ${isRest && !m.session ? html`<p class="today-restnote">${d.note || 'Rest today.'}</p>${m.future ? '' : html`<div><button type="button" class="btn btn-plain btn-sm today-anyway" data-action="logAnyway" data-k="anyway">${icon('plus', 16)}Log something anyway</button></div>`}` : ''}
+      ${instead(m)}
     </section>`;
   }
   function flexLine(m) {
@@ -817,6 +835,24 @@
       if (!s) return;
       A.refresh();
       A.toast('Session started. Add an exercise to log it.');
+    },
+    /* "Start that session": the session the plan has today, while an earlier one of today is on screen. The earlier
+       one stays as it is (Progress lists it); the new one is opened like "Edit this session" opens one, so it is on
+       screen before anything is ticked in it. Once it has something in it, it is today's session by itself. */
+    planDay() {
+      flushNote();
+      const date = selDate();
+      const hit = date === A.today() ? G().dayFor(S().data.plans, date) : null;
+      const day = hit && hit.day && Array.isArray(hit.day.items) && hit.day.items.length ? hit.day : null;
+      if (!day) { A.refresh(); return; }
+      const earlier = A.session.find(date);               // the session on screen until now
+      let s = null;                                       // the one begun before and left empty, when there is one
+      S().sessions().forEach(x => { if (x.date === date && x.dayId === day.id && (!s || (Number(x.updatedAt) || 0) >= (Number(s.updatedAt) || 0))) s = x; });
+      if (!s) s = A.session.save(G().newSession({ id: S().uid('s'), date, programme: hit.programme, day, now: Date.now() }));
+      A.showDay(null, s.id);
+      if (earlier && earlier.id === s.id) return;         // a second press: it is on screen already
+      /* Progress lists sessions with something in them: only then is there something to point to */
+      A.toast('Started ' + day.title + '.' + (earlier && earlier.id !== s.id && !G().isEmpty(earlier) ? ' What you logged earlier today is in Progress.' : ''));
     },
     expand(b) {
       const key = cardKey(b), k = selDate() + '|' + key;
