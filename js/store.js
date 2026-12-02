@@ -1082,12 +1082,14 @@
     if (retryTimer !== null) { hooks.clearTimeout(retryTimer); retryTimer = null; }
     if (force || needPull || lastPullAt === null || hooks.now() - lastPullAt >= hooks.pullMinGapMs) pull(); else flush();
   }
-  /* The window got the focus back. Unlike "visible again" that happens with every click into the window, so it wakes
-     the store at most once in hooks.pullMinGapMs, whether or not the last look succeeded: a GitHub that is failing
-     or asking to slow down must not get one request per click. */
+  /* The window got the focus back. Unlike "visible again" that happens with every click into the window, so it only
+     acts when a look at GitHub is due (as wake() decides it), and then at most once in hooks.pullMinGapMs whether or
+     not that look succeeds: a GitHub that is failing or asking to slow down must not get one request per click. A
+     focus that finds nothing due does nothing at all, so it cannot hold back the next one that does. */
   let lastFocusAt = null;
   function onFocus() {
     const now = hooks.now();
+    if (!(needPull || lastPullAt === null || now - lastPullAt >= hooks.pullMinGapMs)) return;
     if (lastFocusAt !== null && now >= lastFocusAt && now - lastFocusAt < hooks.pullMinGapMs) return;
     lastFocusAt = now;
     wake(false);

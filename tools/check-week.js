@@ -252,10 +252,14 @@ A.session.save(stale);
 A.state.todaySessionId = s1.id; A.refresh(); await sleep(300);
 ok('offer_despite_a_session_opened_on_another_date', found(SUN) === extra.id && !!offer(), [A.state.todaySessionId, found(SUN)]);
 A.state.todaySessionId = null; A.refresh(); await sleep(300);
-later(); click(offer()); await sleep(350);
+later();
+const offerBtn = offer();
+click(offerBtn); click(offerBtn);               // pressed twice in a hurry: one session, and the first notice stays
+await sleep(350);
 const y = on(SUN).find(s => s.dayId === planDay(SUN).id);
 ok('plan_session_started', on(SUN).length === 2 && !!y && y.id !== stale.id && on(weekAgo).length === 1 && logged(y) === 0 && found(SUN) === y.id && heading() === sunTitle && !offer(),
   [on(SUN).map(s => [s.dayId, logged(s)]), on(weekAgo).length, heading()]);
+ok('second_press_is_quiet', text('.toast') === 'Started ' + sunTitle + '. What you logged earlier today is in Progress.', text('.toast'));
 A.showDay(null); await sleep(300);               // left before anything was ticked in it: what was logged is on Today again
 ok('plan_session_not_begun_gives_way', !!extra && found(SUN) === extra.id && !!offer(), [found(SUN) === (y && y.id) ? 'the empty one' : found(SUN)]);
 // a session opened on purpose ("Edit this session") is not interrupted by the offer; today in the week strip ends that

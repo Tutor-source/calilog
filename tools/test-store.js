@@ -1241,6 +1241,18 @@ test('25 a window that stays open and in view looks again when it gets the focus
   a.fire('focus');
   await env.clock.advance(1000);
   check(env.server.count('GET', null, 'A') === 1 && env.server.count('PUT', null, 'A') === 0, 'after a minute it looks once (one listing, nothing else)', env.server.trace('A'));
+  // a focus that came too soon to look does not hold back the next one that is due
+  await env.clock.advance(120000);
+  await env.clock.drive(a.S.pull());                        // a look that did not come from the focus (the page became visible, say)
+  await env.clock.advance(30000);
+  a.fire('focus');
+  b.S.data.plans.libVersion = 9;
+  b.S.save('plans');
+  await env.clock.drive(b.S.flush());
+  await env.clock.advance(40000);
+  a.fire('focus');
+  await env.clock.advance(1000);
+  check(a.S.data.plans.libVersion === 9, 'a focus 30 seconds after a look does nothing, and the one 40 seconds later (a look is due by then) fetches', a.S.data.plans.libVersion);
   // a failing GitHub does not get one request per click into the window
   env.server.failStatus = 500;
   await env.clock.advance(120000);
