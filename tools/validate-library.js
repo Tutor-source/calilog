@@ -170,7 +170,7 @@ const PLAN_HOME = [
   ] },
   { id: 'home-fri', dow: 5, title: 'Skill B: planche + L-sit', type: 'skill', minutes: 50, rows: [
     ['@warmup', 'warmup', 10, 'Same routine. Extra wrist rocks before planche work.'],
-    ['tuck-l-sit', 'skill', '4', '10–20s', '60–90s', 'Shorter than Monday. Quality only.'],
+    ['tuck-l-sit', 'skill', '4', '10–20s', '60–90s', 'Shorter than in Skill A. Quality only.'],
     ['planche-lean', 'skill', '4', '10–20s', '60–90s', 'Main skill of the day. Arms locked, lean a little further each week.'],
     ['frog-stand', 'skill', '4', '5–15s', '90s', 'Frog stand until 20s is easy, then try tuck planche (knees off the elbows).'],
     ['pseudo-planche-push-up', 'strength', '2', '5–6', '2 min', 'Smooth reps, not to failure.', { light: true, rir: [2, 3] }],
@@ -179,7 +179,7 @@ const PLAN_HOME = [
   ] },
   { id: 'home-sat', dow: 6, title: 'Strength: full body', type: 'strength', minutes: 50, rows: [
     ['@warmup', 'warmup', 10, 'Same routine.'],
-    ['pull-up', 'strength', '3', '6–10', '2 min', 'Try for 1 more rep than Tuesday.', { alt: 'table-row' }],
+    ['pull-up', 'strength', '3', '6–10', '2 min', 'Try for 1 more rep than on your pull + legs day.', { alt: 'table-row' }],
     ['feet-elevated-push-up', 'strength', '3', '10–15', '90s', 'Feet on a chair. Body in one straight line.'],
     ['pike-push-up', 'strength', '3', '8–10', '2 min', "You've already pressed this week, so keep 2 reps in the tank.", { rir: [2, 2] }],
     ['@pistol', 'strength', '3', '6–10 each', '90s', 'Hold a door frame for balance, or sit down to a chair on one leg.'],
@@ -833,6 +833,14 @@ function validate(loaded) {
     ['no-such-id', undefined, 'constructor'].forEach(bad => {
       const got = lib.chain(bad);
       if (!Array.isArray(got) || got.length !== 0) fail('chain(' + show(bad) + ') must return [] for an unknown id, got ' + show(got));
+    });
+  });
+
+  check('programmes: no text names a weekday (the week can start on any day, see CaliLogic.setFirstDay)', fail => {
+    const DAY = /\b(mon|tues|wednes|thurs|fri|satur|sun)days?\b|\bweekend/i;
+    allStrings({ PROGRAMMES: lib.PROGRAMMES }, '', []).forEach(([where, s]) => {
+      if (/\.(id|slot)$/.test(where)) return;                     // 'home-mon' and 'home-mon-3' are names, not text
+      if (DAY.test(s)) fail(where + ' names a weekday, which is wrong once the week is moved: ' + s);
     });
   });
 

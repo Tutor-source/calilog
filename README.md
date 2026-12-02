@@ -33,10 +33,11 @@ node tools/test-logic.js
 node tools/test-figure-core.js
 node tools/browser.js index.html --strict --eval tools/check-shell.js
 node tools/browser.js index.html --strict --eval tools/check-days.js
+node tools/browser.js index.html --strict --eval tools/check-week.js
 node tools/test-site.js
 ```
 
-The last three need Microsoft Edge or Google Chrome installed. `tools/test-site.js` builds the site from the last commit exactly as it would be published and drives a browser through it, including an offline start, so commit before you run it.
+The last four need Microsoft Edge or Google Chrome installed. `tools/test-site.js` builds the site from the last commit exactly as it would be published and drives a browser through it, including an offline start, so commit before you run it.
 
 ## Publishing
 

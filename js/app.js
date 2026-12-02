@@ -162,9 +162,15 @@
  *     find(dateStr) -> Session | null
  *         day = CaliLogic.dayFor(plans, dateStr).day. If the day has items: the most recently updated live session
  *         on that date with dayId === day.id. If it has none (a rest day, or no plan day): the most recently updated
- *         live session on that date with dayId null. If nothing matched and the date is before today: the most
- *         recently updated live session on that date whatever its dayId (history stays reachable after the programme
- *         was switched). For today and future dates an unfinished plan session is first brought in step with the plan
+ *         live session on that date with dayId null. If nothing matched and the active programme is a weekly one:
+ *         the most recently updated live session on that date that has something in it (not CaliLogic.isEmpty) and
+ *         was started under this programme or under no plan day. The week can be moved (CaliLogic.setFirstDay), here
+ *         or on another device, and a session begun before that still belongs to its date: without this its sets
+ *         would vanish from Today and the next tick would start a second session. A session of the other programme
+ *         stays out, so switching programme still gives today a session of its own. If still nothing matched and
+ *         the date is before today: the most recently updated live session on that date whatever its dayId (history
+ *         stays reachable after the programme was switched). For today and future dates an unfinished plan session
+ *         that follows the day now planned is first brought in step with the plan
  *         through CaliLogic.syncSession and saved when that changed it. An invalid date gives null.
  *     ensure(dateStr) -> Session   find(); if none, creates one (CaliLogic.newSession for a day with items,
  *         blankSession otherwise; id CaliStore.uid('s'), now Date.now()), saves it and returns it. Throws on an
@@ -1323,10 +1329,12 @@
     <button type="button" class="btn btn-plain btn-sm" data-action="startToday">Today</button>
   </div>
   <p class="set-desc" data-ref="weekline"></p>
-  <div data-ref="firstday" hidden>
+  <div class="set-sub" data-ref="firstday" hidden>
     <p class="field-label" id="set-firstday-label">First session of the week falls on</p>
     <div class="seg seg-7" role="group" aria-labelledby="set-firstday-label">${[1, 2, 3, 4, 5, 6, 0].map(d => html`<button type="button" class="seg-btn" data-action="firstday" data-id="${String(d)}" aria-label="${DAY_NAMES[d]}" aria-pressed="false">${DAY_NAMES[d].slice(0, 3)}</button>`)}</div>
     <p class="set-desc" data-ref="firstdayline"></p>
+    <p class="set-desc">The other days follow in the same order. This applies from today on, and nothing you have logged changes.</p>
+    <p class="set-msg" data-ref="firstdaynote" role="status" hidden></p>
   </div>
 </section>
 <section class="set-section" data-sec="appearance">
@@ -1392,8 +1400,18 @@
       if (first === null) return;
       box.querySelectorAll('[data-action="firstday"]').forEach(x => x.setAttribute('aria-pressed', String(Number(x.getAttribute('data-id')) === first)));
       const p = logic.programme(store.data.plans);
-      const week = (p.days || []).filter(d => d && d.dow != null).slice().sort((a, b) => ((a.dow - first + 7) % 7) - ((b.dow - first + 7) % 7));
-      ref('firstdayline').textContent = 'Your week: ' + week.map(d => DAY_NAMES[d.dow].slice(0, 3) + ' ' + (d.type === 'mobility' ? 'mobility' : d.type)).join(', ') + '.';
+      /* Only days with a real weekday are listed, and a day without a named type is called a session: a damaged plan
+         (a hand-edited backup, a bad sync file) must never keep Settings, where it can be reset, from opening. */
+      const real = d => !!d && typeof d === 'object' && Number.isInteger(d.dow) && d.dow >= 0 && d.dow <= 6;
+      const week = (Array.isArray(p.days) ? p.days : []).filter(real).sort((a, b) => ((a.dow - first + 7) % 7) - ((b.dow - first + 7) % 7));
+      ref('firstdayline').textContent = 'Your week: ' + week.map(d => DAY_NAMES[d.dow].slice(0, 3) + ' ' + (typeof d.type === 'string' && d.type ? d.type : 'session')).join(', ') + '.';
+      /* "Week 2", "Week 3" ... begin on the weekday of the plan start date, the sessions on the weekday chosen here.
+         Nothing forces the two to agree, so say it when they do not. */
+      const startDow = logic.dowOf(store.data.settings.startedOn);
+      const note = ref('firstdaynote');
+      note.hidden = startDow === null || startDow === first;
+      note.textContent = note.hidden ? '' : 'Your plan start date is a ' + DAY_NAMES[startDow] + ', but the first session falls on a ' + DAY_NAMES[first] +
+        '. Give both the same weekday and every numbered week begins with its first session.';
     };
     firstDayUi();
     settingsUi.update = () => {
@@ -1407,6 +1425,7 @@
       store.data.settings.startedOn = v || null;
       store.save('settings');
       weekLine();
+      firstDayUi();
       refresh();
     };
     ref('started').addEventListener('change', e => setStart(parts(e.target.value) ? e.target.value : null));
@@ -1789,11 +1808,19 @@
     const list = store.sessions().filter(s => s.date === dateStr);
     const pin = appState.todaySessionId ? list.find(s => s.id === appState.todaySessionId) : null;
     if (pin) return pin;
-    const hit = logic.dayFor(store.data.plans, dateStr);
+    const plans = store.data.plans;
+    const hit = logic.dayFor(plans, dateStr);
     const day = hit && hit.day && Array.isArray(hit.day.items) && hit.day.items.length ? hit.day : null;
     let found = day ? newestSession(list.filter(s => s.dayId === day.id))
       : newestSession(list.filter(s => s.dayId == null));
     const future = dateStr >= today();
+    if (!found) {
+      /* the week was moved after this session was started (here or on another device): it is still this date's */
+      const prog = logic.programme(plans);
+      if (prog && prog.schedule === 'weekly') {
+        found = newestSession(list.filter(s => (s.dayId == null || (prog.id != null && s.programmeId === prog.id)) && !logic.isEmpty(s)));
+      }
+    }
     if (!found && !future) found = newestSession(list);
     if (found && future && day && found.dayId === day.id && logic.syncSession(found, day)) found = sessionSave(found);
     return found;

@@ -368,7 +368,12 @@
     A.actions(el, handlers);
     const snap = snapshot();
     const wn = G().weekNumber(snap.settings, ctx.today);
-    const sub = wn !== null ? 'Week ' + wn + ' of your plan' : 'Your week count starts with your first logged session';
+    /* a start date that is still to come: say when the plan starts, not that it waits for a first session */
+    const so = snap.settings ? snap.settings.startedOn : null;
+    const ahead = wn === null && (G().daysBetween(ctx.today, so) || 0) > 0;
+    const sub = wn !== null ? 'Week ' + wn + ' of your plan'
+      : ahead ? 'Your plan starts on ' + fmt.date(so, 'long')
+        : 'Your week count starts with your first logged session';
     el.innerHTML = String(html`<div class="prog-root">${A.header('Progress', sub)}${sectionOrder(snap.counted.length > 0).map(([name, fn]) => html`<div class="prog-sec" data-sec="${name}">${fn(snap)}</div>`)}</div>`);
   }
 

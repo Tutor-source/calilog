@@ -2307,7 +2307,7 @@
 
   var HOME = {
     id: 'home', name: 'Home week',
-    summary: 'A full week at home with two skill days, three strength days, one easy mobility day and a full rest day on Sunday.',
+    summary: 'A full week at home with two skill days, three strength days, one easy mobility day and one full rest day.',
     kit: 'A doorway pull-up bar if you can get one (no bar = rows under a sturdy table), two sturdy chairs for dips, a wall, and a chair or box.',
     schedule: 'weekly', perWeek: null, restDays: null,
     days: [
@@ -2380,7 +2380,7 @@
         items: [
           routineRow('home-fri-1', 'warmup', 'warmup', 10, 'Same routine. Extra wrist rocks before planche work.'),
           row('home-fri-2', 'skill', 'tuck-l-sit', [4, 4], [10, 20], 'sec', '60–90s', 75,
-            'Shorter than Monday. Quality only.'),
+            'Shorter than in Skill A. Quality only.'),
           row('home-fri-3', 'skill', 'planche-lean', [4, 4], [10, 20], 'sec', '60–90s', 75,
             'Main skill of the day. Arms locked, lean a little further each week.'),
           row('home-fri-4', 'skill', 'frog-stand', [4, 4], [5, 15], 'sec', '90s', 90,
@@ -2398,7 +2398,7 @@
         items: [
           routineRow('home-sat-1', 'warmup', 'warmup', 10, 'Same routine.'),
           row('home-sat-2', 'strength', 'pull-up', [3, 3], [6, 10], 'reps', '2 min', 120,
-            'Try for 1 more rep than Tuesday.', { alt: 'table-row' }),
+            'Try for 1 more rep than on your pull + legs day.', { alt: 'table-row' }),
           row('home-sat-3', 'strength', 'feet-elevated-push-up', [3, 3], [10, 15], 'reps', '90s', 90,
             'Feet on a chair. Body in one straight line.'),
           row('home-sat-4', 'strength', 'pike-push-up', [3, 3], [8, 10], 'reps', '2 min', 120,

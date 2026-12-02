@@ -522,6 +522,31 @@ check('setFirstDay: the week view follows, and a reset keeps the chosen weekday'
   eq(p.programmes.home, fresh.programmes.home);                           // otherwise exactly the default again
   assert.strictEqual(Lib.programme('home').days[0].dow, 1);               // the library itself is untouched
 });
+check('setFirstDay: a move rewords the two weekday notes of an older stored plan, and nothing else', () => {
+  const OLD = { 'home-fri-2': 'Shorter than Monday. Quality only.', 'home-sat-2': 'Try for 1 more rep than Tuesday.' };
+  const weekday = /(mon|tues|wednes|thurs|fri|satur|sun)day/i;
+  const p = freshPlans();
+  // the library itself names no weekday in these notes any more
+  Object.keys(OLD).forEach((slot) => assert.ok(!weekday.test(L.findItem(p, slot).item.note), slot));
+  // the plan as a device that installed the first release has it stored
+  Object.keys(OLD).forEach((slot) => { L.findItem(p, slot).item.note = OLD[slot]; });
+  L.findItem(p, 'home-mon-2').item.note = 'My own words about Monday.';
+  L.findItem(p, 'gym-2').item.note = OLD['home-fri-2'];                    // another programme is not this week
+  const before = clone(p);
+  assert.strictEqual(L.setFirstDay(p, 'home', 0), true);
+  Object.keys(OLD).forEach((slot) => assert.strictEqual(L.findItem(p, slot).item.note, L.findItem(freshPlans(), slot).item.note, slot));
+  assert.strictEqual(L.findItem(p, 'home-mon-2').item.note, 'My own words about Monday.');
+  assert.strictEqual(L.findItem(p, 'gym-2').item.note, OLD['home-fri-2']);
+  // apart from those two notes and the weekdays the plan is what it was
+  Object.keys(OLD).forEach((slot) => { L.findItem(before, slot).item.note = L.findItem(p, slot).item.note; });
+  before.programmes.home.days.forEach((d, i) => { d.dow = p.programmes.home.days[i].dow; });
+  eq(p, before);
+  // a week that does not move keeps its notes: they are right while it starts on Monday
+  const q = freshPlans();
+  Object.keys(OLD).forEach((slot) => { L.findItem(q, slot).item.note = OLD[slot]; });
+  assert.strictEqual(L.setFirstDay(q, 'home', 1), false);
+  Object.keys(OLD).forEach((slot) => assert.strictEqual(L.findItem(q, slot).item.note, OLD[slot], slot));
+});
 check('newSession: a damaged plan cannot ask for more than 20 rows (huge, infinite or unreadable set counts)', () => {
   const mk = (sets) => ({ id: 'd', title: 'T', items: [{ slot: 'd-1', block: 'strength', exerciseId: 'push-up', altExerciseId: null,
     sets, range: [8, 12], unit: 'reps', perSide: false, rest: null, restSec: 60, rir: [1, 2], note: '', optional: false, light: false }] });
@@ -1125,6 +1150,27 @@ check('weekOf: a session that reaches 80% of its day counts as done even when no
   for (const it of s.items) it.sets = Array.from({ length: it.target.sets[0] }, () => row(it.target.range[0]));
   for (const e of L.resolveDay(tue)) if (e.type === 'routine') s.checks[e.item.slot] = true;
   assert.strictEqual(L.weekOf([s], p, '2024-01-04').days[1].status, 'done');
+});
+check('weekOf: after the week was moved an unfinished session is still measured against its own plan day', () => {
+  const { p, tue } = weekFixture();
+  const full = L.newSession({ id: 'tue', date: '2024-01-02', programme: p.programmes.home, day: tue, now: 1 });
+  for (const it of full.items) it.sets = Array.from({ length: it.target.sets[0] }, () => row(it.target.range[0]));
+  for (const e of L.resolveDay(tue)) if (e.type === 'routine') full.checks[e.item.slot] = true;
+  const little = L.newSession({ id: 'mon', date: '2024-01-01', programme: p.programmes.home, day: homeDay(p, 1), now: 1 });
+  little.items[0].sets = [row(20)];                                    // one set of many
+  eq(L.weekOf([full, little], p, '2024-01-04').days.slice(0, 2).map((d) => d.status), ['partial', 'done']);
+  L.setFirstDay(p, 'home', 0);                                         // every date now has another plan day
+  assert.notStrictEqual(L.dayFor(p, '2024-01-02').day.id, full.dayId);
+  assert.notStrictEqual(L.dayFor(p, '2024-01-02').day.type, 'rest');   // (not "done" simply because it is a rest day)
+  eq(L.weekOf([full, little], p, '2024-01-04').days.slice(0, 2).map((d) => d.status), ['partial', 'done']);
+  // a session of the other programme is measured against its own day too
+  const gym = L.newSession({ id: 'gym', date: '2024-01-03', programme: p.programmes.gym, day: p.programmes.gym.days[0], now: 1 });
+  for (const it of gym.items) it.sets = Array.from({ length: it.target.sets[0] }, () => row(it.target.range[0]));
+  for (const e of L.resolveDay(p.programmes.gym.days[0])) if (e.type === 'routine') gym.checks[e.item.slot] = true;
+  assert.strictEqual(L.weekOf([gym], p, '2024-01-04').days[2].status, 'done');
+  // nothing to measure against once the plan day is gone
+  full.dayId = 'gone';
+  assert.strictEqual(L.weekOf([full], p, '2024-01-04').days[1].status, 'partial');
 });
 check('weekOf: today without a session is "planned"; on Sunday (today) a rest day with nothing is "rest", the rest of the week is settled', () => {
   const { p, sessions } = weekFixture();

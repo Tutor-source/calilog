@@ -96,6 +96,7 @@
  *                  Stacking order (z-index): detail page 25 < tab bar 30 < rest bar 35 < sheets 100 + 2 per stacked
  *                  sheet < toast 150 (so a toast raised from inside a sheet is visible) < hold stopwatch 200.
  *  Settings        .set-section > .set-section-title + .set-desc / .set-status (.is-ok .is-warn .is-error) / .set-msg
+ *                  / .set-sub (a labelled group of its own inside a section)
  *                  .set-grid (two columns) · .switch-title (used by the settings sheet; reuse for similar forms)
  *  Error card      .card.error-card (the shell shows it when a screen or view throws)
  */
@@ -572,6 +573,7 @@ button.list-row:active,a.list-row:active{background:var(--s3)}
 .set-status.is-ok .set-status-dot{background:var(--teal)}
 .set-status.is-warn .set-status-dot{background:var(--mixed)}
 .set-status.is-error .set-status-dot{background:var(--red)}
+.set-sub{display:flex;flex-direction:column;gap:10px}
 .set-msg{font-size:13.5px;padding:10px 12px;border-radius:10px;background:var(--s3)}
 .set-msg.is-ok{background:var(--teal-d);color:var(--text)}
 .set-msg.is-error{background:var(--red-d);color:var(--text)}
