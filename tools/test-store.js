@@ -2285,6 +2285,16 @@ test('39 an old-version device: a change put back, Reset, a removal, an added ex
   await settle(env, n, o);
   check([n, o].every((d) => daySlots(d, 'home-fri') === 'home-fri-1 home-fri-3 home-fri-2 home-fri-4 home-fri-5 home-fri-6 home-fri-x1 home-fri-7' && exIn(d, 'home-wed-3') === 'chin-up'),
     'the reordered day keeps its order here too, with the added exercise in it and the earlier change next to it', [daySlots(n, 'home-fri'), daySlots(o, 'home-fri'), exIn(n, 'home-wed-3')]);
+  // c4. the old device adds an exercise AND moves it up before the new device looks: that is a reordering, and the
+  //     place it gave the exercise is kept on both
+  env = world(); pair = await oldNextToNew(env); n = pair.n; o = pair.o;
+  await env.clock.advance(60000);
+  o.L.addItem(o.S.data.plans, 'home', 'home-fri', 'dip');
+  for (let i = 0; i < 3; i++) o.L.moveItem(o.S.data.plans, 'home-fri-x1', -1);
+  o.S.save('plans');
+  await env.clock.drive(o.S.flush());
+  await settle(env, n, o);
+  check([n, o].every((d) => daySlots(d, 'home-fri') === 'home-fri-1 home-fri-2 home-fri-3 home-fri-x1 home-fri-4 home-fri-5 home-fri-6 home-fri-7'), 'an exercise the old device added and moved up stays where it was put, on both', [daySlots(n, 'home-fri'), daySlots(o, 'home-fri')]);
   // c2. an old device that has never received "_sync" (the new device has had nothing to send): two changes in a row,
   //     the second putting the first back; each is compared with the old device's copy before it
   env = world();
@@ -2416,6 +2426,34 @@ test('39 an old-version device: a change put back, Reset, a removal, an added ex
   await env.clock.advance(10000);
   await settle(env, q, o);
   check([q, o].every((d) => d.S.data.settings.goals.dip === 7), 'next to an old device too: the goal that had reached GitHub is kept', [q.S.data.settings, plain(o.S.data.settings)]);
+  // g. an unsent change that is OLDER than the device's last look at GitHub keeps its own time at the update: what the
+  //    other device changed after it (and sends later) still arrives
+  env = world();
+  let u = await bootApp(env, 'U', null, { old: true }), v = await bootApp(env, 'V', null, { old: true });
+  await converge(env, [u, v]);
+  await env.clock.advance(3600000);
+  v = await reopen(env, v, { old: false });         // V has the new version
+  v.offline(true);
+  await env.clock.advance(60000);
+  for (let i = 0; i < 12; i++) env.server.forcePut.push(500);     // GitHub refuses writes for a while
+  u.S.data.settings.restSound = false;              // U, on the old version: saved, but it cannot be sent
+  u.S.save('settings');
+  await env.clock.drive(u.S.flush());
+  await env.clock.advance(30000);
+  v.S.data.settings.goals.dip = 9;                  // V, offline, changes something else half a minute later
+  v.S.save('settings');
+  await wake(env, u);                               // U looks at GitHub once more (reading works), and still cannot write
+  check(u.S.status().pending > 0 && u.S.status().lastSyncAt > 0, 'the old device has looked at GitHub after its change, which is still unsent', u.S.status());
+  u.close();
+  env.server.forcePut.length = 0;
+  u = await reload(env, u, false, { old: false });  // U takes the update
+  seedPlans(u);
+  v.offline(false);
+  await env.clock.advance(10000);
+  u.offline(false);
+  await env.clock.advance(10000);
+  await settle(env, u, v);
+  check([u, v].every((d) => d.S.data.settings.goals.dip === 9 && d.S.data.settings.restSound === false), 'the goal the other device set after that change arrives, and the unsent change too', [u.S.data.settings, v.S.data.settings]);
 });
 
 test('40 a new or wiped device never brings library defaults into a plan that is already synced', async () => {
@@ -2509,6 +2547,82 @@ test('40 a new or wiped device never brings library defaults into a plan that is
   await env.clock.advance(10000);
   check(merged.ok && !item(k, 'home-mon-5') && daySlots(k, 'home-mon').indexOf('home-mon-5') < 0 && item(k, 'home-tue-2').sets.join() === '6,6', 'merging the early backup does not bring the removed default exercise back, nor the older target', [merged, daySlots(k, 'home-mon'), item(k, 'home-tue-2').sets]);
   check(onGitHub(env, 'plans').programmes.home.days[0].items.every((it) => it.slot !== 'home-mon-5'), 'and GitHub\'s copy stays without it');
+  // f. a new device has nothing of its own: when it merges a backup of the owner's plan it ends with that plan as a
+  //    whole (an exercise the owner removed long ago is not left over from the new device's defaults)
+  const freshWith = async (sub, file, name) => {
+    const fresh = await bootApp(sub, name, null, { connect: false });
+    const res = fresh.S.importAll(file, { mode: 'merge' });
+    return { fresh, res };
+  };
+  env = world();
+  let own = await bootApp(env, 'A', null, { connect: false });       // 1. a device that has only ever run this version
+  await env.clock.advance(5000);
+  own.L.removeItem(own.S.data.plans, 'home-mon-5');
+  own.S.save('plans');
+  own.S.data.settings.goals.dip = 10;
+  own.S.save('settings');
+  await env.clock.advance(181 * DAY);
+  own.L.updateItem(own.S.data.plans, 'home-tue-2', { sets: [5, 5] });
+  own.S.save('plans');
+  let backup = JSON.stringify(own.S.exportAll());
+  let got = await freshWith(env, backup, 'F1');
+  check(got.res.ok && alike(content(got.fresh.S.data.plans), content(own.S.data.plans)) && !item(got.fresh, 'home-mon-5') && got.fresh.S.data.settings.goals.dip === 10,
+    'a new device that merges the owner\'s backup ends with exactly the owner\'s plan', [got.res, daySlots(got.fresh, 'home-mon'), daySlots(own, 'home-mon')]);
+  env = world();
+  own = await bootApp(env, 'B', null, { old: true, connect: false });   // 2. the owner's data comes from the version before
+  await env.clock.advance(5000);
+  own.L.removeItem(own.S.data.plans, 'home-mon-5');
+  own.S.save('plans');
+  const oldStyle = JSON.stringify(own.S.exportAll());                 // (a backup made by that version)
+  await env.clock.advance(3600000);
+  own = await reopen(env, own, { old: false });
+  await env.clock.advance(60000);
+  own.L.updateItem(own.S.data.plans, 'home-tue-2', { sets: [5, 5] });
+  own.S.save('plans');
+  backup = JSON.stringify(own.S.exportAll());
+  got = await freshWith(env, backup, 'F2');
+  check(got.res.ok && alike(content(got.fresh.S.data.plans), content(own.S.data.plans)) && !item(got.fresh, 'home-mon-5'), 'the same when the owner\'s plan was taken over from the version before', [got.res, daySlots(got.fresh, 'home-mon')]);
+  got = await freshWith(env, oldStyle, 'F3');
+  check(got.res.ok && !item(got.fresh, 'home-mon-5') && daySlots(got.fresh, 'home-mon') === 'home-mon-1 home-mon-2 home-mon-3 home-mon-4 home-mon-6 home-mon-7', 'and with a backup that the version before made', [got.res, daySlots(got.fresh, 'home-mon')]);
+  // ...the new device then connects to an empty repository: what it sends is the owner's plan
+  const sent = await env.clock.drive(got.fresh.S.configure(CFG));
+  await env.clock.advance(10000);
+  check(sent.ok && onGitHub(env, 'plans').programmes.home.days[0].items.every((it) => it.slot !== 'home-mon-5'), 'and what it then writes to GitHub is that plan, without the removed exercise', sent);
+  // ...while a device that has a plan of its own keeps what the backup lacks (merge never takes away)
+  const mine = await bootApp(env, 'G', null, { connect: false });
+  await env.clock.advance(5000);
+  mine.L.addItem(mine.S.data.plans, 'home', 'home-sat', 'dip');
+  mine.S.save('plans');
+  const kept = mine.S.importAll(backup, { mode: 'merge' });
+  check(kept.ok && exIn(mine, 'home-sat-x1') === 'dip' && !!item(mine, 'home-mon-5') && item(mine, 'home-tue-2').sets.join() === '5,5', 'a device with a plan of its own keeps what the backup lacks and takes what the backup changed',
+    [kept, daySlots(mine, 'home-sat'), daySlots(mine, 'home-mon')]);
+  // g. a plan that was changed under the version before and then taken over: a new device with ANOTHER library, whose
+  //    plan was edited before its first sync, adds that one edit and changes nothing else in it
+  env = world();
+  let owner = await bootApp(env, 'P', null, { old: true });
+  await env.clock.advance(5000);
+  owner.L.setFirstDay(owner.S.data.plans, 'home', 0);
+  owner.S.save('plans');
+  await env.clock.drive(owner.S.flush());
+  await env.clock.advance(3600000);
+  owner = await reopen(env, owner, { old: false });
+  const ownersMonday = copy(home(owner).days[0]);
+  const newcomer = makeDevice('N', env, null);
+  const libDay = newcomer.Lib.PROGRAMMES.find((v) => v.id === 'home').days[0];
+  libDay.items.forEach((it, i) => { if (i > 0 && i < 6) it.note = 'other wording ' + i; });
+  const dropped = libDay.items.splice(3, 1)[0].slot;                  // the other library lacks one default exercise...
+  libDay.items.splice(3, 0, Object.assign({}, libDay.items[2], { slot: 'home-mon-9', exerciseId: 'dip', note: 'only in the other library' }));   // ...and has another
+  await env.clock.drive(newcomer.S.init());
+  seedPlans(newcomer);
+  await env.clock.advance(1000);
+  newcomer.L.updateItem(newcomer.S.data.plans, 'home-sat-3', { sets: [6, 6] });
+  newcomer.S.save('plans');
+  await env.clock.drive(newcomer.S.configure(CFG));
+  await converge(env, [newcomer, owner]);
+  check(dropped === 'home-mon-4' && [owner, newcomer].every((d) => alike(home(d).days[0], ownersMonday) && !!item(d, 'home-mon-4') && !item(d, 'home-mon-9')), 'the owner\'s day keeps its exercises and its wording on both devices',
+    [dropped, daySlots(owner, 'home-mon'), daySlots(newcomer, 'home-mon'), item(newcomer, 'home-mon-2').note]);
+  check([owner, newcomer].every((d) => item(d, 'home-sat-3').sets.join() === '6,6' && dows(d) === '0123456') && alike(content(owner.S.data.plans), content(newcomer.S.data.plans)), 'and the new device\'s one edit is on both',
+    [item(owner, 'home-sat-3').sets, dows(newcomer)]);
 });
 
 test('41 two devices that take the update with different stored copies: what the newer copy had removed stays removed', async (env) => {

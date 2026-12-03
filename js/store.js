@@ -110,7 +110,9 @@
  *       object and an active of home or gym, settings an object); anything wrong returns { ok:false, message } and changes nothing. 'merge' (the default) follows
  *       the sync rules below; for plans / settings that is piece by piece: a piece the file changed later than this
  *       device did is taken, a piece only this device has stays, and a piece that already has the file's value keeps
- *       the time it has here. A backup without "_sync" (made by the version before) counts as a whole at its updatedAt.
+ *       the time it has here. A backup without "_sync" (made by the version before) has no time per piece: every
+ *       piece it holds counts as changed at the backup's updatedAt. On a device whose plan is nothing but defaults (a
+ *       new device) the plan of a backup is taken as a whole instead, as a copy from GitHub would be.
  *       'replace' makes the file the truth: file records win and are re-stamped if needed
  *       so the replacement also wins on the user's other devices, live records not in the file become tombstones,
  *       plans / settings in the file replace the local ones as a whole. Emits one 'change' { keys, source:'import' } with
@@ -162,6 +164,11 @@
  *     whole copy that somebody has worked with. A single default (time 0) is never added to a plan that lacks it,
  *     and goes when a whole copy lacks it. So a new device cannot bring back an exercise that was removed, however
  *     long ago, nor put the defaults of its own library into the plan the owner has.
+ *     Known limit, TO BE CLOSED BEFORE CaliLib.PROGRAMMES CHANGES: a new device whose plan was edited before its first
+ *     sync is not "nothing but defaults". Its untouched defaults then meet the owner's untouched defaults piece by
+ *     piece at time 0. With one library everywhere that changes nothing; with two different libraries the larger
+ *     hash wins per piece and a default that only one side has goes, on every device. It cannot happen to a plan that
+ *     has a floor (a plan that was changed under the version before and then taken over has one).
  *     Reading a copy from outside (GitHub, another tab, this device's storage at start). "_sync".u is the updatedAt
  *     that "_sync" was written for.
  *       1. "_sync" describes the copy (u is the copy's updatedAt, every value has its recorded hash, nothing recorded
@@ -176,15 +183,19 @@
  *          changed at the copy's updatedAt; the rest has its recorded time.
  *       4. without "_sync" and without memory: the object as a whole is what was true at its updatedAt (every piece
  *          has that time, and it is the floor).
- *       In 2 and 3 an order of items that only gained or lost items did not change (3 tells by the recorded hash, for
- *       up to two lost items).
+ *       In 2 and 3 an order of items that only gained or lost items did not change, as long as an item that came
+ *       stands where new items go (3 tells by the recorded hash, for up to two lost items).
  *     The copy the version before left in this device's storage is taken over at the first start, by rule 4 (or 3),
  *     which changes nothing that is shown and sends nothing; it is remembered for rule 2, and storage gets the new
  *     form with the next change or merge. If that copy still held a change that had not been sent (its file is in
  *     calilog_pending), its pieces are dated at this device's last contact with GitHub instead: what other devices
  *     changed since then wins piece by piece, and the unsent change wins wherever nobody else touched the same piece.
+ *     (Two limits. "Contact" is also a write of another file, so a change made elsewhere between this device's last
+ *     read and such a write is not protected in that exchange. And when two devices each take the update with
+ *     something unsent, the unsent change of the one whose last contact was earlier can be lost.)
  *     Settings that were never stored are compared with the defaults (rule 2).
- *     A backup merged in is read by rule 1 or 4, sets no floor and brings only values that differ (see importAll).
+ *     A backup merged in is read by rule 1, 3 or 4, sets no floor and brings only values that differ; on a device
+ *     whose plan is nothing but defaults its plan is taken as a whole (see importAll).
  *     updatedAt of the object is kept for versions that only know the whole-object rule: it never goes down, and a
  *     copy written over GitHub's always has a larger one than the copy it replaces (one more, not "now": a merge is
  *     not an edit, and an old device that has saved since must keep looking newer, so that it sends its change).
@@ -202,9 +213,14 @@
  *       - a change made on the old version and still unsent when the device takes the update gives way, where the two
  *         differ, to a copy that an old device wrote in the meantime;
  *       - when its clock runs behind (or two saves fall in the very same millisecond) it can ignore the merged object
- *         and go on showing its own until it saves again; if it fetches a newer copy first, that change is gone.
+ *         and go on showing its own until it saves again; if it fetches a newer copy first, that change is gone;
+ *       - two or more devices still on that version hand on the same "_sync", so their copies cannot be told apart:
+ *         a change one of them sent is undone when another of them, which had not fetched it, saves.
+ *     Not done: the remembered copies are read from storage only at start. A second tab of this version therefore
+ *     does not know a copy that another tab remembered, and next to an old device it can count an earlier change of
+ *     that device as a new one (reloading the tab cures it).
  *   An updatedAt (or the time of a piece) arriving from GitHub, another tab or a backup is clamped to [0, now + 1 day]; importAll() rejects
- *   values outside that range. Known limit: a device that stays offline for more than 180 days and still holds an
+ *   an updatedAt outside that range (the times of pieces inside a backup's "_sync" are clamped, not checked). Known limit: a device that stays offline for more than 180 days and still holds an
  *   old live copy of a record deleted meanwhile will bring it back, because the tombstone was pruned from GitHub.
  *   A file is only written when GitHub's copy lacks something local (arrays: compared by updatedAt per id; plans /
  *   settings: by the value of each piece, so copies that hold the same values are in step whatever their times), so two
@@ -931,11 +947,12 @@
     } else if (f) {
       // Rule 3. It carries a "_sync" (of a copy it had fetched before it saved): a value that no longer has its
       // recorded hash, is new or is gone was changed at this copy's updatedAt. An order of items that only gained or
-      // lost items did not change: without the items that came, and with the ones that went put back (in whichever
-      // place; up to two of them), it still has its recorded hash.
+      // lost items did not change: the items that came stand where a new item goes, and without them, and with the
+      // ones that went put back (in whichever place; up to two of them), the order still has its recorded hash.
       const asRecorded = (order, path, hash) => {
         const is = (slots) => hashOf(canon({ order: slots })) === hash;
         const were = order.filter((slot) => { const e = rec(path + '/' + esc(slot)); return !!e && e.h !== NOTHING; });
+        if (were.length !== order.length && !orderFollows(JSON.stringify({ order: were }), text.get(path), path, vals)) return false;
         const went = [];
         gone((p, e) => { if (e.h !== NOTHING && p.indexOf(path + '/') === 0) went.push(unesc(p.slice(path.length + 1))); });
         if (went.length > 2) return false;
@@ -1029,7 +1046,10 @@
   // Merge a plans / settings object from GitHub, another tab or (fromBackup) a backup. -> inc, see joinObject.
   function takeObject(key, incoming, fromBackup) {
     const inc = readObject(key, incoming, !fromBackup), st = osnap[key];
-    if (fromBackup) {
+    // A device whose plan is nothing but defaults has nothing of its own to keep: the plan in a backup is then taken
+    // as a whole, exactly like a copy from GitHub (joinObject lets the defaults give way to it).
+    const asWhole = fromBackup && key === 'plans' && onlyDefaults(st.E, st.z) && !onlyDefaults(inc.E, inc.z);
+    if (fromBackup && !asWhole) {
       // "Merge" keeps everything on this device: a backup only brings values. What it does not have stays (it speaks
       // for no other piece and sets no floor), and a piece that already has the backup's value keeps the time it has here.
       inc.backup = true;
