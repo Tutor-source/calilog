@@ -537,7 +537,7 @@
             const live = S().data.plans;
             const slots = [], names = [];
             ids.forEach(did => {
-              const it = G().addItem(live, prog.id, did, e.id, { exercise: e });
+              const it = G().addItem(live, prog.id, did, e.id, { exercise: e, tag: G().slotTag(e.id) });
               const d = days.find(x => x.id === did);
               if (it) { slots.push(it.slot); names.push(d ? (d.dow != null ? WEEKDAYS[d.dow].slice(0, 3) : d.title) : did); }
             });

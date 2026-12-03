@@ -38,7 +38,9 @@
  *                       30 days are pruned whenever this screen writes one.
  *   custom exercises    "Create your own" upserts { id: CaliStore.uid('c'), name, category, unit: 'reps'|'sec', perSide }.
  *   Moving up / dropping back / swapping changes the PLAN (CaliLogic.swapExercise, optionally allMatching) and offers
- *   Undo (the previous plans object is copied back into CaliStore.data.plans in place and saved).
+ *   Undo, and so does "Remove from my plan". Undo puts back only what that action changed, into the plan as it is now
+ *   (CaliLogic.restoreSwap / restoreItem); the whole earlier plan is never copied back, because a change from the
+ *   other device may have arrived in between.
  *
  * PUBLIC  window.CaliToday = { model() }   model() returns what the screen would render now (for tests / debugging).
  * CHECK   node tools/browser.js index.html --strict --shot out.png
@@ -1162,16 +1164,28 @@
       const where = changed.length > 1 ? ' in ' + changed.length + ' slots' : '';
       const msg = why === 'up' ? 'Moved up to ' + to.name + where + '. It starts next session.'
         : why === 'down' ? 'Dropped back to ' + to.name + where + '.' : to.name + ' is in your plan now' + where + '.';
-      A.toast(msg, { action: { label: 'Undo', onTap() { restorePlans(before); } } });
+      A.toast(msg, { action: { label: 'Undo', onTap() { undoSwap(before, changed, fromName, toId); } } });
     });
   }
-  function restorePlans(before) {
-    const p = S().data.plans;
-    Object.keys(p).forEach(k => { delete p[k]; });
-    Object.assign(p, copy(before));
+  /* Undo for a swap and for "Remove from my plan". Only what that action changed is put back, into the plan as it is
+     NOW (CaliLogic.restoreSwap / restoreItem work from the copy taken before the action). The whole earlier plan is
+     never copied back: a change from the other device that arrived since would be undone with it, on both devices.
+     A slot that no longer holds what the swap put in (removed, or swapped again on the other device) is left alone. */
+  function undoSwap(before, slots, name, toId) {
+    const back = G().restoreSwap(S().data.plans, before, slots, toId);
+    if (!back.length) { A.toast('That slot has changed since, so there was nothing to undo.'); return; }
     S().save('plans');
     A.refresh();
-    A.toast('Your plan is back as it was.');
+    A.toast(name + ' is back in your plan' + (back.length > 1 ? ' in ' + back.length + ' slots.' : '.'));
+  }
+  function undoRemove(before, slot, name) {
+    if (!G().restoreItem(S().data.plans, before, slot)) {
+      A.toast(G().findItem(S().data.plans, slot) ? name + ' is already back in your plan.' : name + ' could not be put back: its day is no longer in your plan.');
+      return;
+    }
+    S().save('plans');
+    A.refresh();
+    A.toast(name + ' is back in your plan.');
   }
 
   function targetSheet(key) {
@@ -1251,7 +1265,7 @@
         if (!G().removeItem(S().data.plans, slot)) return;
         S().save('plans');
         A.refresh();
-        A.toast(name + ' removed from your plan.', { action: { label: 'Undo', onTap() { restorePlans(before); } } });
+        A.toast(name + ' removed from your plan.', { action: { label: 'Undo', onTap() { undoRemove(before, slot, name); } } });
       });
   }
 
