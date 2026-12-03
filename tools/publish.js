@@ -29,6 +29,12 @@
  * not contain any other email address. A personal name or email address never ends up in the public history that
  * way. The publish commit copies the identity of the last commit on main. --allow-email switches these checks off.
  *
+ * Time zone: a commit made in local time carries the offset of the place it was made in (+0700, -0500, ...), and that
+ * would be readable in the public history. Commits in this repository are made in UTC (TZ=UTC git commit ...); a
+ * commit that is not online yet and carries another offset, as author or as committer, stops the publish before
+ * anything is built or pushed. --allow-timezone publishes anyway. (The publish commit itself is always in UTC.)
+ * Test: node tools/test-publish.js
+ *
  * After publishing:  node tools/check-live.js --wait 300
  * No dependencies. Needs git and Node 18 or newer.
  */
@@ -263,15 +269,16 @@ function siteAddress() {
 
 /* ---------------------------------------------------------------------------------------- main */
 
-const USAGE = 'Options: --list, --out DIR, --no-push, --allow-email.';
+const USAGE = 'Options: --list, --out DIR, --no-push, --allow-email, --allow-timezone.';
 
 function parseArgs(args) {
-  const o = { list: false, out: null, push: true, allowIdentity: false };
+  const o = { list: false, out: null, push: true, allowIdentity: false, allowZone: false };
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === '--list') o.list = true;
     else if (a === '--no-push') o.push = false;
     else if (a === '--allow-email') o.allowIdentity = true;
+    else if (a === '--allow-timezone') o.allowZone = true;
     else if (a === '--out' || a.startsWith('--out=')) {
       const v = a === '--out' ? args[++i] : a.slice('--out='.length);
       if (!v || v.startsWith('--')) stop('--out needs a folder name. ' + USAGE);
@@ -312,8 +319,14 @@ function main(args) {
     const problems = identityProblems(['-1', ref]).concat(identityProblems([onlineMain ? onlineMain + '..' + MAIN : MAIN]));
     if (problems.length) identityStop('Commits on ' + MAIN, [...new Set(problems)]);
   }
+  // The time zone as well: a commit made in local time shows the offset of the place it was made in. Commits here are
+  // made in UTC (TZ=UTC git commit ...); anything else stops the publish before a thing is built or pushed.
   const zones = (gitOk(['log', '--format=%ad%n%cd', '--date=format:%z', onlineMain ? onlineMain + '..' + MAIN : MAIN]) || '').split(/\r?\n/).filter((z) => z && z !== '+0000');
-  if (zones.length) console.log('Note: commits on ' + MAIN + ' that are not online yet carry the time zone ' + [...new Set(zones)].join(', ') + '. Commit with the TZ environment variable set to UTC if that should stay private.');
+  if (zones.length && !opt.allowZone) {
+    stop('commits on ' + MAIN + ' that are not online yet carry the time zone ' + [...new Set(zones)].join(', ') + ', which would show in the public history.\n' +
+      '  Make them again in UTC, for example:  TZ=UTC git rebase ' + (onlineMain ? 'origin/' + MAIN : '--root') + ' --exec "git commit --amend --no-edit --reset-author"\n' +
+      '  and commit with TZ=UTC from now on. To publish anyway, add --allow-timezone.');
+  }
 
   // What the new publish commit follows: the newer of the local and the fetched gh-pages.
   const local = gitOk(['rev-parse', '-q', '--verify', 'refs/heads/' + BRANCH]);

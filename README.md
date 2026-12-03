@@ -34,10 +34,12 @@ node tools/test-figure-core.js
 node tools/browser.js index.html --strict --eval tools/check-shell.js
 node tools/browser.js index.html --strict --eval tools/check-days.js
 node tools/browser.js index.html --strict --eval tools/check-week.js
+node tools/browser.js index.html --strict --eval tools/check-plan.js
+node tools/test-publish.js
 node tools/test-site.js
 ```
 
-The last four need Microsoft Edge or Google Chrome installed. `tools/test-site.js` builds the site from the last commit exactly as it would be published and drives a browser through it, including an offline start, so commit before you run it.
+The four `tools/browser.js` lines and `tools/test-site.js` need Microsoft Edge or Google Chrome installed. `tools/test-site.js` builds the site from the last commit exactly as it would be published and drives a browser through it, including an offline start, so commit before you run it. `tools/test-publish.js` works in a throw-away copy of the repository and never pushes.
 
 ## Publishing
 
@@ -56,6 +58,7 @@ Things to know:
 
 - **Pages setting.** In the repository's Settings, under Pages, the source must be "Deploy from a branch" with `gh-pages` and `/ (root)`. Never point it at `main`.
 - **Identity.** The repository is public, so `tools/publish.js` only publishes commits signed with a GitHub private relay address (`<id>+<name>@users.noreply.github.com`) and that same name. Set both with `git config user.name` and `git config user.email` in this repository before committing.
+- **Time zone.** A commit made in local time shows the offset of the place it was made in. Commit in UTC (`TZ=UTC git commit ...`); `tools/publish.js` stops when a commit that is not online yet carries another offset, and says how to redo it.
 - **Versions.** Nothing is numbered by hand. `tools/publish.js` writes the list of the site's files, with a checksum for each, into the published `sw.js`; any change to any file makes a new version.
 - **How devices update.** A device looks for a new version when the app is opened (and when it is brought back to the front after ten minutes or more). It downloads the new version completely and checks every file while it keeps running the old one; a half-finished upload is refused as a whole. The new version then takes over the next time the app is opened after being closed, or at once when "Reload" is pressed, either in the notice the app shows or under Settings, About. So without pressing Reload it takes two openings: one to download, one to run. The app runs one whole version at a time. The only exceptions: the very first visit, and a visit right after the browser has cleared the stored copy, load the files straight from the server.
 - **The first published version.** Devices that still have it are moved to the current version as soon as they have downloaded it, without waiting for the app to be closed.
