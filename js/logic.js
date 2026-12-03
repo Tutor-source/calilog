@@ -52,21 +52,27 @@
  *      the largest such number on that day or ever handed out for that day, and the slot is not used anywhere
  *      (deterministic, no randomness / clock). The programme keeps the counter as programme.slotSeq = { [dayId]: n },
  *      so a removed added slot is never given again (resetProgramme keeps the counter).
- *      tag: a short string that is different for every add (the app passes CaliApp.slotTag()); cleaned to lower-case
- *      letters and digits, eight at most, and put behind the number: '<dayId>-x<n>-<tag>'. Two devices that each add an
- *      exercise to the same day before they sync count the same n; the tag keeps their slots apart, so the sync
- *      (which merges plan items by slot) keeps both. Without a tag the slot is '<dayId>-x<n>' as before. A slot is an
- *      opaque name everywhere else: nothing reads the number or the tag out of it again but the counting here.
+ *      tag: a short string put behind the number, '<dayId>-x<n>-<tag>' (cleaned to lower-case letters and digits,
+ *      eight at most). The app passes slotTag(exerciseId). Two devices that each add an exercise to the same day
+ *      before they sync count the same n; the tag keeps the slots of two DIFFERENT exercises apart, so the sync
+ *      (which merges plan items by slot) keeps both, and gives the SAME exercise the same slot on both, so it is in
+ *      the day once and not twice. Without a tag the slot is '<dayId>-x<n>' as before. A slot is an opaque name
+ *      everywhere else: nothing reads the number or the tag out of it again but the counting here.
+ *  slotTag(exerciseId) -> string     six lower-case letters and digits worked out from the id alone (FNV-1a, 32 bit,
+ *      base 36): the same on every device, different for different exercises. Do not change how it is worked out: two
+ *      app versions on two devices would then name the same added exercise differently, and it would show twice.
  *      block defaults from the category (skill -> 'skill', core -> 'core', mobility -> 'mobility', else 'strength').
  *      sets = a number or [min,max] (default the exercise's dosage); range = [min,max] (default the dosage); rest /
  *      restSec / rir come from the dosage (null for drills). null when the programme, day or exercise is unknown.
  *  removeItem(plans, slot) -> boolean
  *  updateItem(plans, slot, patch) -> Item | null     shallow merge of patch (arrays/objects copied); slot cannot change
  *  moveItem(plans, slot, delta) -> boolean           moves within its day; false when it would leave the list or delta is 0
- *  restoreSwap(plans, before, slots) -> [slot, ...]  Undo of swapExercise. before = a copy of plans taken before the
- *      swap, slots = what swapExercise returned. Puts back, in each of those slots that still exists (in plans and
- *      in before), exactly the fields a swap sets (exerciseId, range, unit, perSide, note, altExerciseId) and nothing
- *      else: sets, rest and every other item stay as they are NOW. Returns the slots it put back.
+ *  restoreSwap(plans, before, slots, exerciseId?) -> [slot, ...]  Undo of swapExercise. before = a copy of plans taken
+ *      before the swap, slots = what swapExercise returned, exerciseId = the exercise the swap put in. Puts back, in
+ *      each of those slots that still exists (in plans and in before) and still holds that exercise, exactly the
+ *      fields a swap sets (exerciseId, range, unit, perSide, note, altExerciseId) and nothing else: sets, rest and
+ *      every other item stay as they are NOW, and a slot that was swapped again in between is left alone. Returns
+ *      the slots it put back. (Without exerciseId every listed slot that still exists is put back.)
  *  restoreItem(plans, before, slot) -> boolean       Undo of removeItem. Puts the item that had this slot in before
  *      back into the same day of plans as that day is now: behind the nearest of its earlier neighbours that is still
  *      there, else in front of the nearest later one, else where a new exercise goes. false (and no change) when the
@@ -397,6 +403,16 @@
     return set;
   }
 
+  // The tag of an exercise for addItem's opts.tag: six characters worked out from its id (FNV-1a, 32 bit, in base 36),
+  // so it is the same on every device and in every later version, and different for different exercises.
+  function slotTag(exerciseId) {
+    var s = exerciseId == null ? '' : String(exerciseId), h = 2166136261;
+    for (var i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
+    var t = ((h >>> 0) % 2176782336).toString(36);            // 36^6
+    while (t.length < 6) t = '0' + t;
+    return t;
+  }
+
   // Added slots never repeat: the programme keeps slotSeq = { [dayId]: highest n ever handed out }, so a slot that
   // was removed is never given again (old session ticks keyed on it can never attach to a new item).
   // tag (optional, see addItem): what keeps the slots of two devices apart when both count the same n.
@@ -503,12 +519,13 @@
      changed, into the plan as it is NOW. A change that arrived from the user's other device in the seconds between
      the action and its Undo therefore stays (restoring the whole copy would undo it too, on both devices). */
   var SWAP_FIELDS = ['exerciseId', 'range', 'unit', 'perSide', 'note', 'altExerciseId'];     // what swapExercise sets
-  function restoreSwap(plans, before, slots) {
+  function restoreSwap(plans, before, slots, exerciseId) {
     var done = [];
     if (!isObj(plans) || !isObj(before)) return done;
     arr(slots).forEach(function (slot) {
       var now = findItem(plans, slot), was = findItem(before, slot);
       if (!now || !was || isRoutineItem(now.item) || isRoutineItem(was.item)) return;
+      if (typeof exerciseId === 'string' && now.item.exerciseId !== exerciseId) return;   // swapped again since: not ours to undo
       SWAP_FIELDS.forEach(function (k) {
         if (Object.prototype.hasOwnProperty.call(was.item, k)) now.item[k] = clone(was.item[k]); else delete now.item[k];
       });
@@ -1090,7 +1107,7 @@
   root.CaliLogic = {
     ensurePlans: ensurePlans, programme: programme, dayFor: dayFor, firstDay: firstDay, setFirstDay: setFirstDay, findItem: findItem,
     swapExercise: swapExercise, addItem: addItem, removeItem: removeItem, updateItem: updateItem,
-    moveItem: moveItem, restoreSwap: restoreSwap, restoreItem: restoreItem, resetProgramme: resetProgramme,
+    slotTag: slotTag, moveItem: moveItem, restoreSwap: restoreSwap, restoreItem: restoreItem, resetProgramme: resetProgramme,
     resolveDay: resolveDay, newSession: newSession, blankSession: blankSession, addExercise: addExercise,
     sessionFor: sessionFor, syncSession: syncSession, sessionStats: sessionStats, isEmpty: isEmpty,
     history: history, lastTime: lastTime, best: best, bests: bests, goalFor: goalFor, goalProgress: goalProgress,

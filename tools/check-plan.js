@@ -8,8 +8,9 @@
  * Every run uses a throw-away browser profile (empty storage). The store's clock (CaliStore._hooks.now) is set by the
  * script, so "today" is Wednesday 2 December 2026 (the push day of the default Home week) whenever this runs.
  *
- * Covers: an exercise added to the plan from the Library or from a skill path gets a slot name with a tag of its own
- * (so the user's other device cannot give the same name to an exercise it adds to that day); Undo of "Add to my plan"
+ * Covers: an exercise added to the plan from the Library or from a skill path gets a slot name that carries the tag
+ * of that exercise (so the user's other device cannot give the same name to ANOTHER exercise it adds to that day,
+ * and gives the same name to the same exercise); Undo of "Add to my plan"
  * (Library, Skills), of "Remove from my plan" and of a swap (Today) puts back only what that action changed: a change
  * that arrived from the other device after the action and before Undo is still there afterwards, and the exercise is
  * back where it was.
@@ -46,11 +47,11 @@ const pressUndo = async () => {
 /* What the other device (or another tab) saved arrives: a newer copy of the plan in storage, announced by a storage
    event. It holds everything this device has, plus one more change: another target for the first pull exercise. */
 let n = 4;
-const outside = async () => {
+const outside = async change => {
   later();
   n += 1;
   const copy = JSON.parse(JSON.stringify(GS.data.plans));
-  GL.updateItem(copy, 'home-tue-2', { sets: [n, n] });
+  if (change) change(copy); else GL.updateItem(copy, 'home-tue-2', { sets: [n, n] });
   copy.updatedAt = clock;
   const json = JSON.stringify(copy);
   localStorage.setItem('calilog_data_plans', json);
@@ -71,7 +72,8 @@ if (box1) { click(box1); await sleep(100); }
 const added1ok = await sheetAct(/Add to plan/);
 const new1 = allItems().filter(i => before1.indexOf(i.slot) < 0);
 ok('library_add_done', added1ok && new1.length === 1 && new1[0].exerciseId === 'chin-up' && slots(day1).indexOf(new1[0].slot) >= 0, [day1, new1.map(i => i.slot)]);
-ok('library_add_slot_has_a_tag', new1.length === 1 && TAGGED.test(new1[0].slot) && new1[0].slot.indexOf(day1 + '-x1-') === 0, new1.map(i => i.slot));
+ok('library_add_slot_has_a_tag', new1.length === 1 && TAGGED.test(new1[0].slot) && new1[0].slot === day1 + '-x1-' + GL.slotTag('chin-up'), new1.map(i => i.slot));
+ok('tags_differ_between_exercises', GL.slotTag('chin-up') !== GL.slotTag('dip') && new Set(A.exercises().map(e => GL.slotTag(e.id))).size === A.exercises().length, [GL.slotTag('chin-up'), GL.slotTag('dip')]);
 const k1 = await outside();
 ok('library_other_device_change_arrived', arrived(k1) && !!$('.toast-action'), [item('home-tue-2').sets, !!$('.toast-action')]);
 const undo1 = await pressUndo();
@@ -92,7 +94,7 @@ if (boxes2.length && !boxes2.some(b => b.checked)) { click(boxes2[0]); await sle
 const added2ok = await sheetAct(/Add to plan/);
 const new2 = allItems().filter(i => before2.indexOf(i.slot) < 0);
 ok('skills_add_done', added2ok && new2.length >= 1, [boxes2.length, new2.map(i => i.slot)]);
-ok('skills_add_slots_have_tags', new2.length >= 1 && new2.every(i => TAGGED.test(i.slot)) && new Set(new2.map(i => i.slot)).size === new2.length, new2.map(i => i.slot));
+ok('skills_add_slots_have_tags', new2.length >= 1 && new2.every(i => TAGGED.test(i.slot) && i.slot.slice(-7) === '-' + GL.slotTag(i.exerciseId)) && new Set(new2.map(i => i.slot)).size === new2.length, new2.map(i => i.slot));
 const k2 = await outside();
 ok('skills_other_device_change_arrived', arrived(k2) && !!$('.toast-action'), [item('home-tue-2').sets, !!$('.toast-action')]);
 const undo2 = await pressUndo();
@@ -135,6 +137,26 @@ ok('today_swap_other_device_change_arrived', arrived(k4) && !!$('.toast-action')
 const undo4 = await pressUndo();
 ok('today_undo_puts_the_earlier_exercise_back', undo4 && dayOf('home-wed').items.map(i => i.exerciseId || i.routine).join() === ex0.join(), dayOf('home-wed').items.map(i => i.exerciseId || i.routine));
 ok('today_undo_of_swap_keeps_the_other_change', arrived(k4), item('home-tue-2').sets);
+
+// 4b. the same swap again, but now the other device swaps that very slot to a third exercise before Undo is pressed:
+//     that newer swap is not this device's to undo, and Undo says so
+await sleep(5200);
+const slot4 = changed4.length === 1 ? dayOf('home-wed').items[changed4[0]].slot : null;
+const more5 = $$(todayScr + ' [data-action="more"]');
+if (more5[0]) { click(more5[0]); await sleep(350); }
+const sw5 = topSheet() && topSheet().querySelector('[data-op="swap"]');
+if (sw5) { click(sw5); await sleep(450); }
+const pick5 = topSheet() && topSheet().querySelector('.pick-row[data-pick="0"]');
+if (pick5) { later(); click(pick5); await sleep(450); }
+const one5 = topSheet() && topSheet().querySelector('.pick-row[data-pick="0"]');
+if (one5) { later(); click(one5); await sleep(450); }
+const mine5 = slot4 && item(slot4) ? item(slot4).exerciseId : null;
+const third = A.exercises().map(e => e.id).find(id => id !== mine5 && ex0.indexOf(id) < 0);
+await outside(copy => { GL.swapExercise(copy, slot4, third); });
+ok('today_other_device_swapped_the_same_slot', !!slot4 && !!third && mine5 !== ex0[changed4[0]] && item(slot4).exerciseId === third && !!$('.toast-action'), [slot4, mine5, third, item(slot4) && item(slot4).exerciseId]);
+const undo5 = await pressUndo();
+ok('today_undo_leaves_the_newer_swap_alone', undo5 && item(slot4).exerciseId === third, item(slot4) && item(slot4).exerciseId);
+ok('today_undo_says_there_was_nothing_to_undo', /nothing to undo/.test(text('.toast-text') || ''), text('.toast-text'));
 
 // 5. nothing odd is left behind
 ok('no_error_shown', GS.status().lastError === null && !document.querySelector('.error-card'), GS.status().lastError);

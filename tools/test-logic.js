@@ -344,6 +344,25 @@ check('addItem: with a tag the slot is <day>-x<n>-<tag>, so two devices that add
   const all = slotsOf(p);
   assert.strictEqual(new Set(all).size, all.length, 'every slot unique');
 });
+check('slotTag: worked out from the exercise, so it is the same on every device and different for every exercise', () => {
+  const tags = Lib.EXERCISES.map((e) => L.slotTag(e.id));
+  for (const t of tags) assert.ok(/^[a-z0-9]{6}$/.test(t), t);
+  assert.strictEqual(new Set(tags).size, tags.length, 'no two library exercises share a tag');
+  assert.strictEqual(L.slotTag('dip'), L.slotTag('dip'));
+  assert.notStrictEqual(L.slotTag('dip'), L.slotTag('chin-up'));
+  // FNV-1a (32 bit) of the id, in base 36: a later app version must give the same tags, or two versions on two
+  // devices would name the same exercise differently again
+  const fnv = (s) => { let h = 2166136261; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return ((h >>> 0) % Math.pow(36, 6)).toString(36).padStart(6, '0'); };
+  for (const id of ['dip', 'chin-up', 'pull-up', 'cmab12cd34ef', 'ท่าใหม่']) assert.strictEqual(L.slotTag(id), fnv(id));
+  for (const odd of ['', null, undefined, 42]) assert.ok(/^[a-z0-9]{6}$/.test(L.slotTag(odd)));      // never throws
+  // two devices that add the SAME exercise to the same day name the same slot; different exercises never do
+  const p = freshPlans(), q = freshPlans();
+  const day = homeDay(p, 5).id;
+  const add = (plans, id) => L.addItem(plans, 'home', day, id, { tag: L.slotTag(id) }).slot;
+  assert.strictEqual(add(p, 'dip'), add(q, 'dip'));
+  assert.strictEqual(add(p, 'dip'), day + '-x2-' + L.slotTag('dip'));                               // a second one on the same device is another slot
+  assert.notStrictEqual(add(p, 'chin-up'), add(q, 'pull-up'));
+});
 check('addItem: slot is unique against slots of the other programme too', () => {
   const p = freshPlans();
   const gymDay = p.programmes.gym.days[0];
@@ -428,6 +447,15 @@ check('restoreSwap: puts back only what the swap changed, and only in the slots 
   eq(L.restoreSwap(p, null, ['home-mon-3']), []);
   eq(L.restoreSwap(p, before, null), []);
   eq(p, expected);
+  // told which exercise the swap put in, it leaves a slot alone that holds something else by now (the other device
+  // swapped it again in between): Undo takes back its own swap, not somebody else's
+  const r = freshPlans(), rb = clone(r);
+  const rs = L.swapExercise(r, 'home-mon-3', 'dip', { allMatching: true });
+  L.swapExercise(r, 'home-wed-7', 'chin-up');
+  eq(L.restoreSwap(r, rb, rs, 'dip').slice().sort(), ['home-fri-2', 'home-mon-3']);
+  assert.strictEqual(L.findItem(r, 'home-wed-7').item.exerciseId, 'chin-up');
+  assert.strictEqual(L.findItem(r, 'home-mon-3').item.exerciseId, 'tuck-l-sit');
+  eq(L.restoreSwap(r, rb, rs, 'dip'), []);                                             // a second Undo finds nothing of its own
 });
 check('restoreItem: puts a removed exercise back into its day as the day is now', () => {
   const order = (plans, id) => plans.programmes.home.days.find((d) => d.id === id).items.map((i) => i.slot);
@@ -470,6 +498,14 @@ check('restoreItem: puts a removed exercise back into its day as the day is now'
   const first = L.addItem(p, 'home', 'home-mon', 'dip').slot;
   assert.strictEqual(L.restoreItem(p, before, 'home-mon-4'), true);
   eq(order(p, 'home-mon'), [first, 'home-mon-4']);
+  //    ...which is in front of the cool-down when the day (now made of other items) ends with one
+  p = freshPlans(); before = clone(p);
+  p.programmes.home.days.find((d) => d.id === 'home-mon').items = [
+    { slot: 'other-warm', block: 'warmup', routine: 'warmup', minutes: 5 },
+    { slot: 'other-cool', block: 'cooldown', routine: 'cooldown', minutes: 5 }
+  ];
+  assert.strictEqual(L.restoreItem(p, before, 'home-mon-4'), true);
+  eq(order(p, 'home-mon'), ['other-warm', 'home-mon-4', 'other-cool']);
   // f. nothing to put back: unknown slot, no copy, or the day itself is gone
   p = freshPlans(); before = clone(p);
   const same = clone(p);

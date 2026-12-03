@@ -26,7 +26,7 @@
  *     A saved level equal to the number of steps means "finished the whole ladder"; anything above is treated the same, a
  *     negative or non-numeric entry as "not started". The step picker never writes a value outside 0 .. steps - 1.
  *   "Add to my plan..." edits the ACTIVE programme with CaliLogic.addItem (sets = the step's lower set count, range = the
- *     step's range, tag = CaliApp.slotTag()), then sets rest, restSec and rir of the new item from the step's dosage,
+ *     step's range, tag = CaliLogic.slotTag of the exercise), then sets rest, restSec and rir of the new item from the step's dosage,
  *     saves 'plans' and offers Undo. Undo removes the slots this add put in and nothing else (the whole earlier plan is
  *     never copied back: a change from the other device may have arrived in between).
  *   After every change it calls CaliApp.refresh() so the other tabs and the open path page pick the change up.
@@ -337,7 +337,7 @@
       ids.forEach(id => {
         const day = arr(lp.days).find(x => x.id === id);
         if (!day || has(day)) return;
-        const item = A.logic.addItem(live, lp.id, day.id, step.exerciseId, { sets, range: range || undefined, tag: A.slotTag() });
+        const item = A.logic.addItem(live, lp.id, day.id, step.exerciseId, { sets, range: range || undefined, tag: A.logic.slotTag(step.exerciseId) });
         if (!item) return;
         const patch = {};
         if (Array.isArray(d.rir)) patch.rir = d.rir.slice();

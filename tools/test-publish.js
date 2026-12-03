@@ -67,7 +67,21 @@ try {
   const committer = publish();
   check('a local time zone in the committer date stops it too', committer.status !== 0 && /-0500/.test(committer.stdout + committer.stderr) && pages() === builtAt, committer.stdout + committer.stderr);
 
-  // 4. on purpose: --allow-timezone publishes anyway
+  // 4. the other way round, which is what "TZ=UTC git commit --amend" or a rebase in UTC leaves behind: the author
+  //    date keeps the local offset while the committer date is in UTC
+  git(clone, ['reset', '--quiet', '--hard', 'HEAD~1']);
+  touchSite();
+  git(clone, ['commit', '--quiet', '-am', 'made in local time, committed again in UTC'], { GIT_AUTHOR_DATE: at('+0700', 3).GIT_AUTHOR_DATE, GIT_COMMITTER_DATE: at('+0000', 3).GIT_COMMITTER_DATE });
+  const author = publish();
+  check('a local time zone in the author date alone stops it', author.status !== 0 && /\+0700/.test(author.stdout + author.stderr) && pages() === builtAt, author.stdout + author.stderr);
+
+  // 5. the commit in local time is not the newest one: a commit in UTC on top of it does not hide it
+  fs.writeFileSync(path.join(clone, 'README.md'), fs.readFileSync(path.join(clone, 'README.md'), 'utf8') + '\n');
+  git(clone, ['commit', '--quiet', '-am', 'a later commit in UTC'], at('+0000', 4));
+  const under = publish();
+  check('a commit in local time below a newer one in UTC stops it too', under.status !== 0 && /\+0700/.test(under.stdout + under.stderr) && pages() === builtAt, under.stdout + under.stderr);
+
+  // 6. on purpose: --allow-timezone publishes anyway
   const allowed = publish(['--allow-timezone']);
   check('--allow-timezone publishes anyway', allowed.status === 0 && /Not pushed/.test(allowed.stdout) && pages() !== builtAt, allowed.stdout + allowed.stderr);
 } catch (e) {

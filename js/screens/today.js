@@ -1164,15 +1164,16 @@
       const where = changed.length > 1 ? ' in ' + changed.length + ' slots' : '';
       const msg = why === 'up' ? 'Moved up to ' + to.name + where + '. It starts next session.'
         : why === 'down' ? 'Dropped back to ' + to.name + where + '.' : to.name + ' is in your plan now' + where + '.';
-      A.toast(msg, { action: { label: 'Undo', onTap() { undoSwap(before, changed, fromName); } } });
+      A.toast(msg, { action: { label: 'Undo', onTap() { undoSwap(before, changed, fromName, toId); } } });
     });
   }
   /* Undo for a swap and for "Remove from my plan". Only what that action changed is put back, into the plan as it is
      NOW (CaliLogic.restoreSwap / restoreItem work from the copy taken before the action). The whole earlier plan is
-     never copied back: a change from the other device that arrived since would be undone with it, on both devices. */
-  function undoSwap(before, slots, name) {
-    const back = G().restoreSwap(S().data.plans, before, slots);
-    if (!back.length) { A.toast('That slot is no longer in your plan, so there was nothing to undo.'); return; }
+     never copied back: a change from the other device that arrived since would be undone with it, on both devices.
+     A slot that no longer holds what the swap put in (removed, or swapped again on the other device) is left alone. */
+  function undoSwap(before, slots, name, toId) {
+    const back = G().restoreSwap(S().data.plans, before, slots, toId);
+    if (!back.length) { A.toast('That slot has changed since, so there was nothing to undo.'); return; }
     S().save('plans');
     A.refresh();
     A.toast(name + ' is back in your plan' + (back.length > 1 ? ' in ' + back.length + ' slots.' : '.'));

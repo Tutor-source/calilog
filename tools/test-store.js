@@ -2677,8 +2677,8 @@ test('42 an exercise added to the same day on two devices before they sync: both
   a.L.updateItem(a.S.data.plans, 'home-tue-2', { sets: [5, 5] });     // the plan is in use
   a.S.save('plans');
   await converge(env, [a, b]);
-  // as the app adds an exercise: with a tag of its own in the slot name (CaliApp.slotTag)
-  const add = (d, dayId, exerciseId) => { const it = d.L.addItem(d.S.data.plans, 'home', dayId, exerciseId, { tag: d.S.uid('').slice(-6) }); d.S.save('plans'); return it.slot; };
+  // as the app adds an exercise: with the exercise's tag in the slot name (CaliLogic.slotTag)
+  const add = (d, dayId, exerciseId) => { const it = d.L.addItem(d.S.data.plans, 'home', dayId, exerciseId, { tag: d.L.slotTag(exerciseId) }); d.S.save('plans'); return it.slot; };
   const friday = (plans) => plans.programmes.home.days.find((x) => x.id === 'home-fri').items;
   a.offline(true);
   b.offline(true);
@@ -2710,6 +2710,21 @@ test('42 an exercise added to the same day on two devices before they sync: both
   await env.clock.advance(10000);
   await converge(env, [a, b]);
   check(plainItem.slot === 'home-sat-x1' && [a, b].every((d) => exIn(d, sc) === 'dip' && exIn(d, 'home-sat-x1') === 'chin-up'), 'an exercise added with a tag and one added without both stay as well', [daySlots(a, 'home-sat'), daySlots(b, 'home-sat')]);
+  // the SAME exercise added to one day on both devices is one exercise afterwards, not two
+  a.offline(true);
+  b.offline(true);
+  await env.clock.advance(60000);
+  const d1 = add(a, 'home-tue', 'dip');
+  await env.clock.advance(60000);
+  const d2 = add(b, 'home-tue', 'dip');
+  b.L.updateItem(b.S.data.plans, d2, { sets: [4, 4] });
+  b.S.save('plans');
+  a.offline(false);
+  b.offline(false);
+  await env.clock.advance(10000);
+  await converge(env, [a, b]);
+  const dips = (d) => home(d).days.find((x) => x.id === 'home-tue').items.filter((it) => it.exerciseId === 'dip');
+  check(d1 === d2 && [a, b].every((d) => dips(d).length === 1 && dips(d)[0].sets.join() === '4,4'), 'the same exercise added to one day on both devices is there once, as the device that added it last has it', [d1, d2, daySlots(a, 'home-tue'), daySlots(b, 'home-tue')]);
 });
 
 test('43 Undo of a swap and of a removal puts back only its own change: what the other device changed meanwhile stays', async (env) => {
@@ -2740,7 +2755,7 @@ test('43 Undo of a swap and of a removal puts back only its own change: what the
   check(dows(a) === '0123456' && item(a, 'home-mon-4').sets.join() === '4,4' && item(a, 'home-sat-2').sets.join() === '6,6' && exIn(a, 'home-fri-2') === 'dip', 'the other device\'s changes arrive while Undo is still on offer');
   // A presses Undo for both
   await env.clock.advance(1000);
-  const back = a.L.restoreSwap(a.S.data.plans, beforeSwap, swapped);
+  const back = a.L.restoreSwap(a.S.data.plans, beforeSwap, swapped, 'dip');
   a.S.save('plans');
   const put = a.L.restoreItem(a.S.data.plans, beforeRemove, 'home-sat-4');
   a.S.save('plans');
@@ -2756,6 +2771,23 @@ test('43 Undo of a swap and of a removal puts back only its own change: what the
   a.S.save('plans');
   await env.clock.advance(10000);
   check(again === false && env.server.count('PUT') === 0, 'pressing Undo when the exercise is already back changes nothing and sends nothing', env.server.trace('A'));
+  // a swap that the other device has swapped again in the meantime is not this device's to undo
+  await env.clock.advance(60000);
+  const beforeSecond = copy(a.S.data.plans);
+  const second = a.L.swapExercise(a.S.data.plans, 'home-wed-3', 'feet-elevated-push-up');
+  a.S.save('plans');
+  await env.clock.drive(a.S.flush());
+  await env.clock.advance(1000);
+  await env.clock.drive(b.S.pull());
+  b.L.swapExercise(b.S.data.plans, 'home-wed-3', 'pike-push-up');
+  b.S.save('plans');
+  await env.clock.drive(b.S.flush());
+  await env.clock.drive(a.S.pull());
+  await env.clock.advance(1000);
+  const undone = a.L.restoreSwap(a.S.data.plans, beforeSecond, second, 'feet-elevated-push-up');
+  a.S.save('plans');
+  await converge(env, [a, b]);
+  check(second.length === 1 && undone.length === 0 && [a, b].every((d) => exIn(d, 'home-wed-3') === 'pike-push-up'), 'Undo leaves a slot alone that the other device has swapped again since', [undone, exIn(a, 'home-wed-3'), exIn(b, 'home-wed-3')]);
 });
 
 let watchdog = null;

@@ -158,9 +158,9 @@
  *       'reps', perSide, dosage { sets:[3,3], range (reps [8,12] or sec [20,30]), restSec:[60,90], rir:[1,3],
  *       perWeek:[1,3] } and custom: true. null for an unknown id. (A library id always wins over a custom one.)
  *   CaliApp.exercises({ includeCustom = true } = {}) -> array of those objects: library order, then custom by name.
- *   CaliApp.slotTag() -> string   a fresh short tag (six lower-case letters and digits) for CaliLogic.addItem's
- *       opts.tag. Pass one with EVERY exercise a screen adds to the plan: it is what keeps the slot apart from one
- *       that the user's other device adds to the same day before the two have synced (see addItem in js/logic.js).
+ *   Adding an exercise to the plan from a screen: pass { tag: CaliLogic.slotTag(exerciseId) } to CaliLogic.addItem,
+ *       EVERY time. The tag keeps the new slot apart from one that the user's other device adds to the same day
+ *       before the two have synced, and gives the same exercise the same slot on both (see addItem in js/logic.js).
  *   CaliApp.session   the one place that decides which logged session belongs to a date. It always re-reads
  *       CaliStore (sessions(), get(), data.plans), never a record held from before, so it is safe after a store
  *       'change' event. The returned records are the live store objects: change them, then call save(session).
@@ -1955,8 +1955,6 @@
     state: appState,
     showDay,
     exercise, exercises,
-    // the tail of a store id: a per-page counter and four random characters
-    slotTag: () => String(S().uid('')).slice(-6),
     session: { find: sessionFind, ensure: sessionEnsure, save: sessionSave, remove: sessionRemove }
   };
   Object.defineProperty(CaliApp, 'store', { get: () => w.CaliStore, enumerable: true });
