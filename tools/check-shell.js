@@ -181,13 +181,18 @@ ok('session_ensure_creates_one', GS.sessions().filter(s => s.date === gd).length
 ok('session_ensure_same', A.session.ensure(gd).id === g1.id && GS.sessions().filter(s => s.date === gd).length === 1);
 // an empty session does not start week 1; one with something in it does (then put things back)
 const soEmpty = GS.data.settings.startedOn === so0;
+const soStamp = GS.data.settings.updatedAt;
 g1.note = 'check';
 A.session.save(g1);
 const soSet = typeof GS.data.settings.startedOn === 'string' && GS.data.settings.startedOn <= gd;
+// the app filled the date in by itself: that is no edit, so the settings must not claim to be newer than they were
+// (a start date typed on the other device has to win over it, whenever it was typed)
+const soQuiet = GS.data.settings.updatedAt === soStamp;
 g1.note = '';
 A.session.save(g1);
 if (so0 === undefined) { delete GS.data.settings.startedOn; GS.save('settings'); }
 ok('session_started_on', soEmpty && soSet, [so0, soEmpty, soSet]);
+ok('session_started_on_is_filled_in_not_typed', soSet && soQuiet, [soStamp, GS.data.settings.updatedAt]);
 if (gHas) {
   const before = g1.items.length;
   const added = GL.addItem(GS.data.plans, GS.data.plans.active, gday.day.id, 'dip');
