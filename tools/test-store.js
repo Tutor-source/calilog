@@ -4,6 +4,7 @@
  *
  * Run:   node tools/test-store.js            every test
  *        node tools/test-store.js "09"       only tests whose name contains "09"
+ *        node tools/test-store.js "38" --deep   test 38 with twenty times as many random histories (a few minutes)
  * Output: one line per check ("ok   <test> :: <check>" or "FAIL ..."), then a summary. Exit code 1 on any failure.
  *
  * The harness (all in this file)
@@ -53,6 +54,9 @@ const copy = (v) => JSON.parse(JSON.stringify(v));
 const sorted = (v) => (Array.isArray(v) ? v.map(sorted) : v && typeof v === 'object'
   ? Object.keys(v).sort().reduce((o, k) => { o[k] = sorted(v[k]); return o; }, {}) : v);
 const alike = (a, b) => JSON.stringify(sorted(copy(a))) === JSON.stringify(sorted(copy(b)));
+// A stored plans / settings object without its bookkeeping ("_sync"), and the same without updatedAt as well.
+const plain = (o) => { const c = copy(o); delete c._sync; return c; };
+const content = (o) => { const c = plain(o); delete c.updatedAt; return c; };
 
 class Clock {
   constructor(start) { this.t = start; this.timers = []; this.seq = 0; }
@@ -255,11 +259,15 @@ function makeDevice(name, env, storage, opts) {
     ids: () => S.sessions().map((r) => r.id).sort(),
     note: (id) => { const r = S.get('sessions', id); return r ? r.note : undefined; }
   };
+  // close(): the page is gone (closed or reloaded). Its timers never fire again and its requests never come back,
+  // as in a browser; without this the old page of a reopened device would go on retrying its writes for ever.
+  const timers = new Set(), send = env.server.fetchFor(name);
+  dev.close = () => { dev.closed = true; timers.forEach((id) => env.clock.clearTimeout(id)); timers.clear(); };
   Object.assign(S._hooks, {
     now: () => env.clock.now() + dev.skew,
-    setTimeout: (fn, ms) => env.clock.setTimeout(fn, ms),
-    clearTimeout: (id) => env.clock.clearTimeout(id),
-    fetch: env.server.fetchFor(name)
+    setTimeout: (fn, ms) => { const id = env.clock.setTimeout(() => { timers.delete(id); if (!dev.closed) fn(); }, ms); timers.add(id); return id; },
+    clearTimeout: (id) => { timers.delete(id); env.clock.clearTimeout(id); },
+    fetch: (url, init) => (dev.closed ? new Promise(() => {}) : send(url, init))
   });
   S.on('change', (e) => dev.changes.push(copy(e)));
   S.on('sync', (s) => dev.syncs.push(copy(s)));
@@ -299,6 +307,9 @@ async function bootApp(env, name, storage, opts) {
 }
 // The app is closed and opened again on that device; with { old: false } it comes back on the new version.
 async function reopen(env, dev, opts) {
+  dev.visibility('hidden');                           // closing the page: the store sends what it still can
+  await env.clock.advance(0);
+  dev.close();
   const d = await reload(env, dev, undefined, opts);
   seedPlans(d);
   await env.clock.advance(0);
@@ -316,6 +327,14 @@ function session(S, date, extra) {
     checks: {}, items: [], note: '' }, extra || {});
 }
 const sessionFile = (year) => DIR + 'sessions-' + year + '.json';
+// Reading a device's plan the way the app does, and GitHub's copy of plans / settings without its bookkeeping.
+const onGitHub = (env, key) => plain(env.server.json(DIR + key + '.json'));
+const home = (d) => d.L.programme(d.S.data.plans, 'home');
+const dows = (d) => home(d).days.map((x) => x.dow).join('');           // the weekday of each plan day, first plan day first
+const daySlots = (d, dayId) => home(d).days.find((x) => x.id === dayId).items.map((i) => i.slot).join(' ');
+const item = (d, slot) => { const f = d.L.findItem(d.S.data.plans, slot); return f ? f.item : null; };
+const exIn = (d, slot) => { const it = item(d, slot); return it ? it.exerciseId : null; };
+const quiet = (devs) => devs.every((d) => d.S.status().pending === 0 && d.S.status().lastError === null);
 
 let failures = 0, checks = 0, current = '';
 function check(cond, label, detail) {
@@ -427,7 +446,9 @@ test('04 debounce: ten quick saves give one PUT per affected file', async (env) 
   check(env.server.json(sessionFile(2026))[0].note === 'edit 10' && env.server.json(DIR + 'settings.json').goals.dip === 10, 'the PUTs carry the final state');
   check(a.S.status().pending === 0 && a.S.status().lastSyncAt === env.clock.now(), 'nothing is pending afterwards and lastSyncAt is set', a.S.status());
   check(env.server.text(sessionFile(2026)) === '[\n' + JSON.stringify(a.S.get('sessions', s.id)) + '\n]', 'array files hold one JSON record per line between bracket lines', env.server.text(sessionFile(2026)));
-  check(env.server.text(DIR + 'settings.json') === JSON.stringify(a.S.data.settings, null, 1), 'object files are JSON.stringify(obj, null, 1)');
+  const file = env.server.json(DIR + 'settings.json'), fileKeys = Object.keys(file);
+  check(env.server.text(DIR + 'settings.json') === JSON.stringify(file, null, 1) && same(plain(file), a.S.data.settings) && fileKeys[fileKeys.length - 1] === '_sync',
+    'object files are JSON.stringify(obj, null, 1): the object as the app has it, then "_sync" (when each piece last changed)', fileKeys);
   const put = env.server.log.find((r) => r.method === 'PUT');
   check(put.auth === 'Bearer tok-good' && put.accept === 'application/vnd.github+json' && put.version === '2022-11-28' && put.cache === 'no-store' && put.ref === 'main', 'requests carry the documented headers and options', put);
   const body = JSON.parse(put.body);
@@ -782,7 +803,7 @@ test('13 tombstones older than 180 days are pruned on write', async (env) => {
   check(same(c.S.data.sessions.map((r) => r.id).sort(), ['x2', 'x3']), 'old tombstones are not loaded from local storage either; old live sessions are never dropped', c.S.data.sessions.map((r) => r.id));
 });
 
-test('14 plans and settings: the larger updatedAt wins as a whole object', async (env) => {
+test('14 plans and settings: each piece ends on its own latest change, on both devices', async (env) => {
   const a = await boot(env, 'A'), b = await boot(env, 'B');
   const refs = [a.S.data.settings, a.S.data.plans];
   a.offline(true);
@@ -807,9 +828,12 @@ test('14 plans and settings: the larger updatedAt wins as a whole object', async
   b.offline(false);
   await env.clock.advance(100);
   await converge(env, [a, b]);
-  check(same(a.S.data.plans, b.S.data.plans) && a.S.data.plans.libVersion === 3 && a.S.data.plans.active === 'gym' && same(a.S.data.plans.programmes, {}), 'plans: A saved last, so A\'s whole object wins on both', [a.S.data.plans, b.S.data.plans]);
-  check(same(a.S.data.settings, b.S.data.settings) && a.S.data.settings.startedOn === '2026-06-01' && a.S.data.settings.restSound === true && same(a.S.data.settings.goals, {}), 'settings: B saved last, so B\'s whole object wins on both (no field-level mixing)', [a.S.data.settings, b.S.data.settings]);
-  check(same(env.server.json(DIR + 'settings.json'), a.S.data.settings) && same(env.server.json(DIR + 'plans.json'), a.S.data.plans), 'and GitHub holds the same objects');
+  const plans = { libVersion: 3, active: 'gym', programmes: { home: { id: 'home', days: [] } } };
+  check(alike(content(a.S.data.plans), plans) && alike(content(b.S.data.plans), plans), 'plans: A changed the library version and the active programme last, B added a programme; both devices have all of it', [a.S.data.plans, b.S.data.plans]);
+  const settings = { startedOn: '2026-06-01', goals: { 'pull-up': 8 }, pathLevels: {}, restSound: false, dismissed: {} };
+  check(alike(content(a.S.data.settings), settings) && alike(content(b.S.data.settings), settings), 'settings: A\'s sound switch and goal and B\'s later start date are on both', [a.S.data.settings, b.S.data.settings]);
+  check(alike(onGitHub(env, 'settings'), a.S.data.settings) && alike(onGitHub(env, 'plans'), a.S.data.plans) && alike(a.S.data.plans, b.S.data.plans) && alike(a.S.data.settings, b.S.data.settings),
+    'and GitHub holds the same objects (with the same updatedAt as both devices)', [onGitHub(env, 'settings'), onGitHub(env, 'plans')]);
   check(a.S.data.settings === refs[0] && a.S.data.plans === refs[1], 'a merge replaces the contents of data.settings and data.plans in place, keeping the objects');
   check(a.changes.some((e) => e.source === 'remote' && e.keys.indexOf('settings') >= 0), 'and A was told about it with a change event');
   a.offline(true);
@@ -818,13 +842,29 @@ test('14 plans and settings: the larger updatedAt wins as a whole object', async
   a.S.save('settings');
   b.S.data.settings.dismissed.fromB = true;
   b.S.save('settings');
-  check(a.S.data.settings.updatedAt === b.S.data.settings.updatedAt, 'two saves at the same instant tie');
+  check(a.S.data.settings.updatedAt === b.S.data.settings.updatedAt, 'two saves at the same instant get the same updatedAt');
   a.offline(false);
   await env.clock.advance(100);
   b.offline(false);
   await env.clock.advance(100);
   await converge(env, [a, b]);
-  check(b.S.data.settings.dismissed.fromB === true && !b.S.data.settings.dismissed.fromA && a.S.data.settings.dismissed.fromA === true, 'a tie goes to the local copy on each device');
+  check([a, b].every((d) => d.S.data.settings.dismissed.fromA === true && d.S.data.settings.dismissed.fromB === true), 'different pieces changed at the same instant: both devices keep both', [a.S.data.settings.dismissed, b.S.data.settings.dismissed]);
+  // the same piece at the same instant: nothing says which is later, so a fixed rule picks one, the same one everywhere
+  a.offline(true);
+  b.offline(true);
+  await env.clock.advance(1000);
+  a.S.data.settings.startedOn = '2026-07-01';
+  a.S.save('settings');
+  b.S.data.settings.startedOn = '2026-08-01';
+  b.S.save('settings');
+  a.offline(false);
+  await env.clock.advance(100);
+  b.offline(false);
+  await env.clock.advance(100);
+  await converge(env, [a, b]);
+  const tied = a.S.data.settings.startedOn;
+  check((tied === '2026-07-01' || tied === '2026-08-01') && b.S.data.settings.startedOn === tied && onGitHub(env, 'settings').startedOn === tied,
+    'the same piece changed at the same instant ends on one of the two values, the same on both devices and on GitHub', [tied, b.S.data.settings.startedOn, onGitHub(env, 'settings').startedOn]);
 });
 
 test('15 export, import (replace and merge), malformed imports', async (env) => {
@@ -1124,15 +1164,7 @@ test('21 two tabs on one storage: a save never replaces the other tab\'s records
   a.fire('storage', { key: KEY, newValue: st.map.get(KEY) });
   check(a.note('tab-c') === 'from tab C' && a.note(sa.id) === 'B edits A\'s session', 'a storage event brings in a record written by another tab, and A also has B\'s edit');
   check(JSON.parse(st.map.get(KEY)).some((r) => r.id === 'tab-c'), 'and what A stores still contains the other tab\'s record');
-
-  const sets = await boot(env, 'S1', new FakeStorage(), false), sets2 = await boot(env, 'S2', sets.storage, false);
-  sets2.S.data.settings.goals.dip = 12;
-  sets2.S.save('settings');
-  await env.clock.advance(1000);
-  sets.S.data.settings.restSound = false;
-  sets.S.save('settings');
-  check(sets.S.data.settings.restSound === false && sets.S.data.settings.goals.dip === undefined, 'settings (whole-object rule): the tab that saved later wins; it does not blend fields');
-  check(JSON.parse(sets.storage.map.get('calilog_data_settings')).restSound === false, 'and storage holds that object');
+  // (plans and settings in two tabs: test 35)
 });
 
 test('22 plans and settings seeded before the first pull: stamp:false never beats the synced copy', async (env) => {
@@ -1164,7 +1196,7 @@ test('22 plans and settings seeded before the first pull: stamp:false never beat
       check(env.server.json(DIR + 'settings.json').startedOn === '2026-05-01' && b.S.data.settings.startedOn === '2026-05-01', 'stamp:false: the same for settings');
       check(b.S.data.plans.updatedAt === a.S.data.plans.updatedAt, 'and B\'s plans carry A\'s updatedAt');
     } else {
-      check(r.ok && ghTag === 'library seed' && b.S.data.plans.updatedAt > a.S.data.plans.updatedAt, 'plain save (documented): a normal save before the first pull claims "newest" and replaces the synced copy', [ghTag]);
+      check(r.ok && ghTag === 'library seed' && b.S.data.plans.updatedAt > a.S.data.plans.updatedAt, 'plain save (documented): a normal save before the first pull claims "newest" for the pieces it changed, and those replace the synced ones', [ghTag]);
     }
   }
   env.server.files.clear();
@@ -1182,6 +1214,38 @@ test('22 plans and settings seeded before the first pull: stamp:false never beat
   d.S.save('plans');
   await env.clock.drive(d.S.configure(CFG));
   check(env.server.json(DIR + 'plans.json').programmes.home.tag === 'user edited', 'and a real edit on another device replaces the seed');
+  // On data that is already synced, a stamp:false save (a repair or an upgrade the app makes by itself) is dated right
+  // after the value it replaces: it reaches the other device and stays, whatever the two values are, and it still
+  // loses to a change a person made, even one made earlier.
+  env.server.files.clear();
+  const e = await boot(env, 'E'), f = await boot(env, 'F');
+  e.S.data.plans.libVersion = 1;
+  e.S.data.plans.active = 'gym';
+  e.S.save('plans');
+  await converge(env, [e, f]);
+  const arrived = [];
+  for (const n of [2, 3, 4, 5, 6, 7]) {
+    await env.clock.advance(60000);
+    e.S.data.plans.libVersion = n;
+    e.S.save('plans', { stamp: false });
+    await env.clock.drive(e.S.flush());
+    await wake(env, f);
+    await wake(env, e);
+    arrived.push([n, e.S.data.plans.libVersion, f.S.data.plans.libVersion]);
+  }
+  check(arrived.every((x) => x[1] === x[0] && x[2] === x[0]), 'a stamp:false save on synced data reaches the other device and stays (six values in a row)', arrived);
+  f.offline(true);
+  await env.clock.advance(60000);
+  f.S.data.plans.libVersion = 50;                   // a person's change on F, not sent yet
+  f.S.save('plans');
+  await env.clock.advance(60000);
+  e.S.data.plans.libVersion = 8;                    // an hour... a minute later the app on E repairs the same piece by itself
+  e.S.save('plans', { stamp: false });
+  await env.clock.drive(e.S.flush());
+  f.offline(false);
+  await env.clock.advance(5000);
+  await converge(env, [e, f]);
+  check(e.S.data.plans.libVersion === 50 && f.S.data.plans.libVersion === 50 && e.S.data.plans.active === 'gym', 'and it loses to a change a person made, even an earlier one that had not been sent yet', [e.S.data.plans.libVersion, f.S.data.plans.libVersion]);
 });
 
 test('23 init() called again does not throw away records that could not be written to storage', async (env) => {
@@ -1318,9 +1382,751 @@ test('25 a window that stays open and in view looks again when it gets the focus
   check(env.server.log.length === 0, 'offline: nothing is sent');
 });
 
+/* ---------- plans and settings merge piece by piece (tests 26 to 35) ----------
+   P = phone, C = computer. "Has not fetched" = the device has not looked at GitHub since the other one saved (a window
+   left open and in view, a change made offline, a save within a minute of the last look). The cases named S02, S05a,
+   S05e and S05f are the ones the reviews of 3 Dec 2026 reproduced with the whole-object rule. */
+
+test('26 a week move and an unrelated plan edit on a device that had not fetched both survive', async (env) => {
+  const p = await bootApp(env, 'P'), c = await bootApp(env, 'C');
+  await converge(env, [p, c]);
+  await env.clock.advance(60000);
+  check(dows(p) === '1234560' && dows(c) === '1234560' && exIn(c, 'home-wed-3') === 'dip', 'both start with the default week: first session on Monday, dips on the push day', [dows(p), dows(c), exIn(c, 'home-wed-3')]);
+  // S02: the phone moves the week to Sunday; the computer's window stays open and in view, so it does not look again
+  p.L.setFirstDay(p.S.data.plans, 'home', 0);
+  p.S.save('plans');
+  await env.clock.drive(p.S.flush());
+  await env.clock.advance(3 * 3600000);
+  check(dows(c) === '1234560', 'three hours later the computer still shows the old week (it has not fetched)', dows(c));
+  c.L.swapExercise(c.S.data.plans, 'home-wed-3', 'feet-elevated-push-up');
+  c.S.save('plans');
+  await env.clock.drive(c.S.flush());
+  await wake(env, p);
+  check(dows(p) === '0123456' && dows(c) === '0123456', 'the week stays moved on both devices', [dows(p), dows(c)]);
+  check(exIn(p, 'home-wed-3') === 'feet-elevated-push-up' && exIn(c, 'home-wed-3') === 'feet-elevated-push-up', 'and both have the swapped exercise', [exIn(p, 'home-wed-3'), exIn(c, 'home-wed-3')]);
+  check(alike(onGitHub(env, 'plans'), p.S.data.plans) && alike(p.S.data.plans, c.S.data.plans) && quiet([p, c]), 'GitHub and both devices hold the same plan, and nothing is left waiting', [p.S.status(), c.S.status()]);
+  // a Reset on a device that has not heard of a second move: the programme goes back to its default, the week stays moved
+  await env.clock.advance(60000);
+  p.L.setFirstDay(p.S.data.plans, 'home', 2);
+  p.S.save('plans');
+  await env.clock.drive(p.S.flush());
+  await env.clock.advance(3600000);
+  c.L.resetProgramme(c.S.data.plans, 'home');
+  c.S.save('plans');
+  await env.clock.drive(c.S.flush());
+  await wake(env, p);
+  check(dows(p) === '2345601' && dows(c) === '2345601', 'a Reset on the other device does not put the week back', [dows(p), dows(c)]);
+  check(exIn(p, 'home-wed-3') === 'dip' && exIn(c, 'home-wed-3') === 'dip' && alike(p.S.data.plans, c.S.data.plans), 'and the Reset itself arrives: the swapped exercise is the default one again', [exIn(p, 'home-wed-3'), exIn(c, 'home-wed-3')]);
+});
+
+test('27 a start date set on one device survives the small settings saves of the other', async (env) => {
+  const p = await bootApp(env, 'P'), c = await bootApp(env, 'C');
+  p.S.data.settings.startedOn = '2026-11-02';
+  p.S.save('settings');
+  await converge(env, [p, c]);
+  // S05f, once for every kind of settings save: the phone sets a start date, then the computer, which has not fetched, saves something else
+  const rounds = [
+    ['2026-12-06', 'a hint dismissed on Today', (s) => { s.dismissed['today-golden:2026-12-03'] = true; }],
+    ['2026-12-13', 'the rest timer sound switched off', (s) => { s.restSound = false; }],
+    ['2026-12-20', 'a goal', (s) => { s.goals['pull-up'] = 8; }],
+    ['2026-12-27', 'a skill level', (s) => { s.pathLevels['l-sit'] = 2; }]
+  ];
+  for (const [date, what, change] of rounds) {
+    await env.clock.advance(60000);
+    p.S.data.settings.startedOn = date;
+    p.S.save('settings');
+    await env.clock.drive(p.S.flush());
+    await env.clock.advance(3600000);
+    change(c.S.data.settings);
+    c.S.save('settings');
+    await env.clock.drive(c.S.flush());
+    await wake(env, p);
+    check(p.S.data.settings.startedOn === date && c.S.data.settings.startedOn === date && onGitHub(env, 'settings').startedOn === date, 'the start date ' + date + ' survives ' + what + ' saved on the other device',
+      [p.S.data.settings.startedOn, c.S.data.settings.startedOn, onGitHub(env, 'settings').startedOn]);
+  }
+  const want = { startedOn: '2026-12-27', goals: { 'pull-up': 8 }, pathLevels: { 'l-sit': 2 }, restSound: false, dismissed: { 'today-golden:2026-12-03': true } };
+  check(alike(content(p.S.data.settings), want) && alike(content(c.S.data.settings), want) && alike(content(onGitHub(env, 'settings')), want) && quiet([p, c]), 'and each of those saves is on both devices and on GitHub', [p.S.data.settings, c.S.data.settings]);
+});
+
+test('28 a week move made offline survives a later unrelated save on the other device', async (env) => {
+  const p = await bootApp(env, 'P'), c = await bootApp(env, 'C');
+  await converge(env, [p, c]);
+  // S05a: poor signal on the phone
+  p.offline(true);
+  await env.clock.advance(1000);
+  p.L.setFirstDay(p.S.data.plans, 'home', 0);
+  p.S.save('plans');
+  await env.clock.advance(600000);
+  c.L.updateItem(c.S.data.plans, 'home-tue-2', { sets: [5, 5] });
+  c.S.save('plans');
+  await env.clock.drive(c.S.flush());
+  await env.clock.advance(600000);
+  check(dows(c) === '1234560' && p.S.status().pending === 1, 'the move is still waiting on the phone when the computer saves a new target', [dows(c), p.S.status()]);
+  p.offline(false);                                 // back online: the store fetches and sends by itself
+  await env.clock.advance(5000);
+  await wake(env, c);
+  check(dows(p) === '0123456' && dows(c) === '0123456', 'the move made offline is on both devices', [dows(p), dows(c)]);
+  check(item(p, 'home-tue-2').sets.join() === '5,5' && item(c, 'home-tue-2').sets.join() === '5,5', 'and so is the target saved later on the other device', [item(p, 'home-tue-2').sets, item(c, 'home-tue-2').sets]);
+  check(alike(onGitHub(env, 'plans'), p.S.data.plans) && alike(p.S.data.plans, c.S.data.plans) && quiet([p, c]), 'GitHub and both devices hold the same plan');
+});
+
+test('29 the same piece changed on both devices ends on the later change, whatever else was saved after it', async (env) => {
+  const a = await bootApp(env, 'A'), b = await bootApp(env, 'B');
+  a.S.data.settings.goals.dip = 10;
+  a.S.data.settings.goals['pull-up'] = 8;
+  a.S.save('settings');
+  await converge(env, [a, b]);
+  // both offline; `earlier` runs a second before `later`, and `after` (another piece, on the first device) a second after that
+  const apart = async (earlier, later, after) => {
+    a.offline(true);
+    b.offline(true);
+    await env.clock.advance(60000);
+    earlier();
+    await env.clock.advance(1000);
+    later();
+    await env.clock.advance(1000);
+    after();
+    await env.clock.advance(1000);
+  };
+  const together = async (order) => {               // back online in that order, then until both have seen everything
+    for (const d of order) { d.offline(false); await env.clock.advance(5000); }
+    await converge(env, [a, b]);
+  };
+  const both = (f) => f(a) && f(b);
+  const set = (d, key, f) => { f(d.S.data[key]); d.S.save(key); };
+
+  await apart(() => set(a, 'settings', (s) => { s.startedOn = '2026-12-01'; }), () => set(b, 'settings', (s) => { s.startedOn = '2026-12-06'; }), () => set(a, 'settings', (s) => { s.restSound = false; }));
+  await together([a, b]);
+  check(both((d) => d.S.data.settings.startedOn === '2026-12-06' && d.S.data.settings.restSound === false) && onGitHub(env, 'settings').startedOn === '2026-12-06',
+    'start date: the later date wins on both, and the sound switch saved after it on the other device is kept', [a.S.data.settings, b.S.data.settings]);
+
+  await apart(() => set(a, 'settings', (s) => { s.startedOn = '2026-12-08'; }), () => set(b, 'settings', (s) => { s.startedOn = '2026-12-13'; }), () => set(a, 'settings', (s) => { s.goals.dip = 12; }));
+  await together([b, a]);
+  check(both((d) => d.S.data.settings.startedOn === '2026-12-13' && d.S.data.settings.goals.dip === 12), 'the same when the devices come back in the other order', [a.S.data.settings, b.S.data.settings]);
+
+  await apart(() => { a.L.swapExercise(a.S.data.plans, 'home-wed-3', 'feet-elevated-push-up'); a.S.save('plans'); },
+    () => { b.L.updateItem(b.S.data.plans, 'home-wed-3', { sets: [5, 5] }); b.S.save('plans'); },
+    () => set(a, 'plans', (pl) => { pl.active = 'gym'; }));
+  await together([a, b]);
+  check(both((d) => exIn(d, 'home-wed-3') === 'dip' && item(d, 'home-wed-3').sets.join() === '5,5' && d.S.data.plans.active === 'gym'),
+    'one exercise slot is one piece: the later edit of the slot wins as a whole (dips with the new target), and the programme switched after it is kept', [item(a, 'home-wed-3'), item(b, 'home-wed-3')]);
+
+  await apart(() => { a.L.setFirstDay(a.S.data.plans, 'home', 0); a.S.save('plans'); },
+    () => { b.L.setFirstDay(b.S.data.plans, 'home', 2); b.S.save('plans'); },
+    () => { a.L.updateItem(a.S.data.plans, 'home-tue-2', { sets: [5, 5] }); a.S.save('plans'); });
+  await together([b, a]);
+  check(both((d) => dows(d) === '2345601' && item(d, 'home-tue-2').sets.join() === '5,5'), 'two moves of the week: the later one wins whole (never a mix of the two), and the target saved after it is kept', [dows(a), dows(b)]);
+
+  await apart(() => set(a, 'settings', (s) => { s.goals.dip = 15; }), () => set(b, 'settings', (s) => { delete s.goals.dip; }), () => set(a, 'settings', (s) => { s.restSound = true; }));
+  await together([a, b]);
+  check(both((d) => !('dip' in d.S.data.settings.goals) && d.S.data.settings.restSound === true) && !('dip' in onGitHub(env, 'settings').goals), 'a goal changed on one device and removed later on the other: it is removed on both', [a.S.data.settings.goals, b.S.data.settings.goals]);
+
+  await apart(() => set(a, 'settings', (s) => { delete s.goals['pull-up']; }), () => set(b, 'settings', (s) => { s.goals['pull-up'] = 9; }), () => set(a, 'settings', (s) => { s.restSound = false; }));
+  await together([b, a]);
+  check(both((d) => d.S.data.settings.goals['pull-up'] === 9 && d.S.data.settings.restSound === false), 'a goal removed on one device and changed later on the other: the change wins on both', [a.S.data.settings.goals, b.S.data.settings.goals]);
+
+  // a device whose clock is two hours slow: what it changes after fetching still counts as later than what it fetched
+  b.skew = -2 * 3600000;
+  await env.clock.advance(60000);
+  set(a, 'settings', (s) => { s.startedOn = '2027-01-10'; });
+  await env.clock.drive(a.S.flush());
+  await env.clock.advance(60000);
+  await env.clock.drive(b.S.pull());
+  set(b, 'settings', (s) => { s.startedOn = '2027-01-17'; });
+  await env.clock.drive(b.S.flush());
+  await env.clock.drive(a.S.pull());
+  check(both((d) => d.S.data.settings.startedOn === '2027-01-17'), 'a device with a slow clock that changes a piece after fetching it still wins', [a.S.data.settings.startedOn, b.S.data.settings.startedOn]);
+});
+
+test('30 the start date the app fills in by itself never replaces a typed one, and still reaches the other device', async (env) => {
+  // CaliApp.session.save fills in settings.startedOn at the first logged session and saves it with { stamp: false }
+  const fill = (d, date) => { d.S.data.settings.startedOn = date; d.S.save('settings', { stamp: false }); };
+  const p = await bootApp(env, 'P'), c = await bootApp(env, 'C');
+  p.S.data.settings.startedOn = '2026-11-02';       // a date was set once and cleared again: both devices are in step, without a date
+  p.S.save('settings');
+  await env.clock.advance(1000);
+  p.S.data.settings.startedOn = null;
+  p.S.save('settings');
+  await converge(env, [p, c]);
+  await env.clock.advance(60000);
+  p.S.data.settings.startedOn = '2026-12-06';       // S05e: typed on the phone
+  p.S.save('settings');
+  await env.clock.drive(p.S.flush());
+  await env.clock.advance(3600000);
+  fill(c, '2026-12-03');                            // an hour later the computer, which has not fetched, logs its first session
+  await env.clock.drive(c.S.flush());
+  await converge(env, [p, c]);
+  check(p.S.data.settings.startedOn === '2026-12-06' && c.S.data.settings.startedOn === '2026-12-06' && onGitHub(env, 'settings').startedOn === '2026-12-06', 'the typed date stays, although the filled-in one was saved later',
+    [p.S.data.settings.startedOn, c.S.data.settings.startedOn]);
+  // nobody typed a date: the filled-in one reaches the other device
+  await env.clock.advance(60000);
+  p.S.data.settings.startedOn = null;
+  p.S.save('settings');
+  await converge(env, [p, c]);
+  await env.clock.advance(60000);
+  fill(c, '2026-12-10');
+  await env.clock.drive(c.S.flush());
+  await wake(env, p);
+  check(p.S.data.settings.startedOn === '2026-12-10' && c.S.data.settings.startedOn === '2026-12-10' && onGitHub(env, 'settings').startedOn === '2026-12-10', 'with no typed date, the filled-in one reaches the other device',
+    [p.S.data.settings.startedOn, c.S.data.settings.startedOn]);
+  // two devices that never saved any settings (a first day with the app): the filled-in date arrives too and does not
+  // flip back. Six dates, because an exact tie between "no date" and a date must go to the date whatever the date is.
+  const stayed = [];
+  let writes = 0;
+  for (const date of ['2026-12-03', '2026-12-04', '2026-12-05', '2026-12-06', '2026-12-07', '2026-12-08']) {
+    const sub = { clock: new Clock(START) };
+    sub.server = new FakeGitHub(sub.clock);
+    let d = await bootApp(sub, 'D'), e = await bootApp(sub, 'E');
+    await converge(sub, [d, e]);
+    fill(d, date);
+    await sub.clock.drive(d.S.flush());
+    await wake(sub, e);
+    sub.server.reset();
+    for (let i = 0; i < 3; i++) { await wake(sub, d); await wake(sub, e); d = await reopen(sub, d); e = await reopen(sub, e); }
+    stayed.push([date, d.S.data.settings.startedOn, e.S.data.settings.startedOn]);
+    writes += sub.server.count('PUT');
+  }
+  check(stayed.every((x) => x[1] === x[0] && x[2] === x[0]), 'on two devices with no settings saved yet the filled-in date arrives as well, and stays', stayed);
+  check(writes === 0, 'without any further writes', writes);
+});
+
+test('31 plans and settings stored by the version before are taken over as they are, and nothing is sent', async (env) => {
+  let p = await bootApp(env, 'P', null, { old: true }), c = await bootApp(env, 'C', null, { old: true });
+  p.L.setFirstDay(p.S.data.plans, 'home', 0);
+  p.L.removeItem(p.S.data.plans, 'home-mon-5');
+  p.S.save('plans');
+  p.S.data.settings.startedOn = '2026-12-06';
+  p.S.data.settings.goals['pull-up'] = 8;
+  p.S.save('settings');
+  await converge(env, [p, c]);
+  const had = { plans: copy(p.S.data.plans), settings: copy(p.S.data.settings), files: [env.server.text(DIR + 'plans.json'), env.server.text(DIR + 'settings.json')] };
+  check(dows(c) === '0123456' && !item(c, 'home-mon-5') && c.S.data.settings.goals['pull-up'] === 8, 'two devices on the version before, in step: week moved, an exercise removed, a start date and a goal', [dows(c), daySlots(c, 'home-mon')]);
+  await env.clock.advance(3600000);
+  env.server.reset();
+  p = await reopen(env, p, { old: false });         // both devices get the new version
+  c = await reopen(env, c, { old: false });
+  await wake(env, p);
+  await wake(env, c);
+  await converge(env, [p, c]);
+  check(alike(p.S.data.plans, had.plans) && alike(c.S.data.plans, had.plans) && alike(p.S.data.settings, had.settings) && alike(c.S.data.settings, had.settings), 'after the update both devices show exactly what they had', [p.S.data.settings, c.S.data.settings]);
+  check(env.server.count('PUT') === 0 && env.server.text(DIR + 'plans.json') === had.files[0] && env.server.text(DIR + 'settings.json') === had.files[1], 'and nothing was written to GitHub', env.server.trace('P').concat(env.server.trace('C')));
+  // from the first change on, they merge piece by piece
+  await env.clock.advance(60000);
+  p.S.data.settings.startedOn = '2026-12-13';
+  p.S.save('settings');
+  await env.clock.drive(p.S.flush());
+  await env.clock.advance(3600000);
+  c.S.data.settings.restSound = false;              // the computer has not fetched
+  c.S.save('settings');
+  await env.clock.drive(c.S.flush());
+  await wake(env, p);
+  check([p, c].every((d) => d.S.data.settings.startedOn === '2026-12-13' && d.S.data.settings.restSound === false && d.S.data.settings.goals['pull-up'] === 8), 'the first changes after the update: both survive, next to what was there before', [p.S.data.settings, c.S.data.settings]);
+  check(Array.from(p.storage.map.keys()).every((k) => k.indexOf('calilog_') === 0), 'the device stores nothing outside its own keys', Array.from(p.storage.map.keys()));
+  // a new device comes with the default programmes: the removed exercise stays removed, and the device sends nothing
+  env.server.reset();
+  const n = await bootApp(env, 'N');
+  check(!item(n, 'home-mon-5') && dows(n) === '0123456' && n.S.data.settings.goals['pull-up'] === 8 && alike(n.S.data.plans, p.S.data.plans), 'a new device takes the synced plan as it is (the exercise that was removed does not come back)', [daySlots(n, 'home-mon'), dows(n)]);
+  check(env.server.count('PUT') === 0, 'and writes nothing', env.server.trace('N'));
+  // a new device whose plan was edited before it ever connected adds that one edit and nothing else
+  const m = await bootApp(env, 'M', null, { connect: false });
+  await env.clock.advance(1000);
+  m.L.swapExercise(m.S.data.plans, 'home-sat-3', 'dip');
+  m.S.save('plans');
+  await env.clock.drive(m.S.configure(CFG));
+  await converge(env, [m, p, c]);
+  check([m, p, c].every((d) => exIn(d, 'home-sat-3') === 'dip' && !item(d, 'home-mon-5') && dows(d) === '0123456'), 'a device edited before its first connection adds its edit; the synced week and the removed exercise stay as they were',
+    [m, p, c].map((d) => [exIn(d, 'home-sat-3'), daySlots(d, 'home-mon'), dows(d)]));
+});
+
+test('32 one device still on the version before: what reached GitHub is kept on both, they settle, and nothing loops', async (env) => {
+  let n = await bootApp(env, 'N', null, { old: true }), o = await bootApp(env, 'O', null, { old: true });
+  n.S.data.settings.startedOn = '2026-11-02';
+  n.S.save('settings');
+  await converge(env, [n, o]);
+  await env.clock.advance(3600000);
+  n = await reopen(env, n, { old: false });         // N has the new version, O still the one before
+  const both = (f) => f(n) && f(o);
+  // 1. the first exchange: the old device has never received the new information
+  await env.clock.advance(60000);
+  n.S.data.settings.startedOn = '2026-12-06';
+  n.S.save('settings');
+  n.L.setFirstDay(n.S.data.plans, 'home', 0);
+  n.S.save('plans');
+  await env.clock.drive(n.S.flush());
+  await env.clock.advance(3600000);
+  o.S.data.settings.dismissed['today-golden:2026-12-03'] = true;       // the old device has not fetched: two whole-object saves
+  o.S.save('settings');
+  o.L.swapExercise(o.S.data.plans, 'home-wed-3', 'feet-elevated-push-up');
+  o.S.save('plans');
+  await env.clock.drive(o.S.flush());
+  check(onGitHub(env, 'settings').startedOn === '2026-11-02' && onGitHub(env, 'plans').programmes.home.days[0].dow === 1, 'the old device has put its whole copies on GitHub: for a moment the new start date and the moved week are gone there');
+  env.server.reset();
+  await wake(env, n);                               // the new device looks, merges and writes the result
+  await wake(env, o);                               // the old device takes it
+  check(both((d) => d.S.data.settings.startedOn === '2026-12-06' && d.S.data.settings.dismissed['today-golden:2026-12-03'] === true), 'settings: the start date set on the new device and the hint dismissed on the old one are on both', [n.S.data.settings, plain(o.S.data.settings)]);
+  check(both((d) => dows(d) === '0123456' && exIn(d, 'home-wed-3') === 'feet-elevated-push-up'), 'plan: the week moved on the new device and the exercise swapped on the old one are on both', [dows(n), dows(o), exIn(n, 'home-wed-3'), exIn(o, 'home-wed-3')]);
+  check(env.server.count('PUT', null, 'N') === 2 && env.server.count('PUT', null, 'O') === 0, 'that took one write per file from the new device and none from the old one', env.server.trace('N').concat(env.server.trace('O')));
+  // 2. from now on the old device carries the new information along; its whole-object saves are still read piece by piece
+  const received = env.server.json(DIR + 'settings.json')._sync;
+  await env.clock.advance(60000);
+  n.S.data.settings.goals['pull-up'] = 8;
+  n.S.save('settings');
+  await env.clock.drive(n.S.flush());
+  await env.clock.advance(60000);
+  o.S.data.settings.restSound = false;              // again without fetching first
+  o.S.save('settings');
+  await env.clock.drive(o.S.flush());
+  check(onGitHub(env, 'settings').goals['pull-up'] === undefined && !!received && same(env.server.json(DIR + 'settings.json')._sync, received), 'the old device writes its whole settings again (the goal is gone from GitHub for a moment) and hands "_sync" back as it received it',
+    env.server.json(DIR + 'settings.json'));
+  await wake(env, n);
+  await wake(env, o);
+  check(both((d) => d.S.data.settings.goals['pull-up'] === 8 && d.S.data.settings.restSound === false && d.S.data.settings.startedOn === '2026-12-06' && d.S.data.settings.dismissed['today-golden:2026-12-03'] === true),
+    'the goal from the new device and the sound switch from the old one are on both, with everything from before', [n.S.data.settings, plain(o.S.data.settings)]);
+  // 3. a change the old device makes after it has fetched simply arrives, and the new device has nothing to write
+  await env.clock.advance(60000);
+  o.L.updateItem(o.S.data.plans, 'home-tue-2', { sets: [5, 5] });
+  o.S.save('plans');
+  await env.clock.drive(o.S.flush());
+  env.server.reset();
+  await wake(env, n);
+  check(item(n, 'home-tue-2').sets.join() === '5,5' && dows(n) === '0123456' && exIn(n, 'home-wed-3') === 'feet-elevated-push-up', 'a target changed on the old device arrives on the new one, next to everything else', [item(n, 'home-tue-2').sets, dows(n)]);
+  check(env.server.count('PUT') === 0, 'and the new device has no reason to write', env.server.trace('N'));
+  // 4. the same piece on both: the later change wins across versions too
+  await env.clock.advance(60000);
+  n.S.data.settings.startedOn = '2026-12-13';
+  n.S.save('settings');
+  await env.clock.drive(n.S.flush());
+  await env.clock.advance(60000);
+  o.S.data.settings.startedOn = '2026-12-20';       // later, and without having fetched
+  o.S.save('settings');
+  await env.clock.drive(o.S.flush());
+  await wake(env, n);
+  await wake(env, o);
+  check(both((d) => d.S.data.settings.startedOn === '2026-12-20' && d.S.data.settings.goals['pull-up'] === 8), 'the same piece changed on both: the later change (made on the old device) wins', [n.S.data.settings.startedOn, o.S.data.settings.startedOn]);
+  await env.clock.advance(60000);
+  o.S.data.settings.startedOn = '2026-12-27';
+  o.S.save('settings');
+  await env.clock.drive(o.S.flush());
+  await env.clock.advance(60000);
+  n.S.data.settings.startedOn = '2027-01-03';       // later, on the new device, which has not fetched
+  n.S.save('settings');
+  await env.clock.drive(n.S.flush());
+  await wake(env, o);
+  await wake(env, n);
+  check(both((d) => d.S.data.settings.startedOn === '2027-01-03'), 'and the later change made on the new device wins as well', [n.S.data.settings.startedOn, o.S.data.settings.startedOn]);
+  // a start date the new version fills in by itself (saved without raising updatedAt) still reaches the old device
+  await env.clock.advance(60000);
+  n.S.data.settings.startedOn = null;
+  n.S.save('settings');
+  await env.clock.drive(n.S.flush());
+  await wake(env, o);
+  await env.clock.advance(60000);
+  n.S.data.settings.startedOn = '2027-01-10';
+  n.S.save('settings', { stamp: false });
+  await env.clock.drive(n.S.flush());
+  await wake(env, o);
+  check(both((d) => d.S.data.settings.startedOn === '2027-01-10'), 'a start date filled in on the new device reaches the old one too', [n.S.data.settings.startedOn, o.S.data.settings.startedOn]);
+  // 5. hours of looking again and reopening: nothing is written
+  env.server.reset();
+  for (let i = 0; i < 4; i++) {
+    await wake(env, n);
+    await wake(env, o);
+    n = await reopen(env, n);
+    o = await reopen(env, o);
+    await env.clock.advance(1800000);
+  }
+  check(env.server.count('PUT') === 0 && quiet([n, o]) && env.server.count('GET') > 0, 'four rounds of both devices looking again and being reopened write nothing', env.server.log.filter((r) => r.method === 'PUT').map((r) => r.dev + ' ' + r.path));
+  check(alike(n.S.data.settings, plain(o.S.data.settings)) && alike(n.S.data.plans, plain(o.S.data.plans)), 'and both still hold the same plan and settings', [n.S.data.settings, plain(o.S.data.settings)]);
+  // 6. the old device gets the new version at last: nothing changes, nothing is written, and the two merge piece by piece
+  o = await reopen(env, o, { old: false });
+  await converge(env, [n, o]);
+  check(env.server.count('PUT') === 0 && alike(n.S.data.settings, o.S.data.settings) && alike(n.S.data.plans, o.S.data.plans) && !('_sync' in o.S.data.settings) && !('_sync' in o.S.data.plans), 'the update of the second device changes nothing and writes nothing', env.server.trace('O'));
+  // 7. an old-version tab and a new-version tab on one storage (no GitHub)
+  const st = new FakeStorage();
+  const first = await bootApp(env, 'T1', st, { old: true, connect: false });
+  first.S.data.settings.startedOn = '2026-11-02';
+  first.S.save('settings');
+  const tabOld = await bootApp(env, 'T2', st, { old: true, connect: false });
+  const tabNew = await reopen(env, first, { old: false });
+  const KEY = 'calilog_data_settings';
+  await env.clock.advance(1000);
+  tabNew.S.data.settings.startedOn = '2026-12-06';
+  tabNew.S.save('settings');
+  await env.clock.advance(1000);
+  tabOld.S.data.settings.goals.dip = 12;            // before the old tab has heard of the new tab's save: a whole-object write
+  tabOld.S.save('settings');
+  tabNew.fire('storage', { key: KEY, newValue: st.map.get(KEY) });
+  tabOld.fire('storage', { key: KEY, newValue: st.map.get(KEY) });
+  const stored = JSON.parse(st.map.get(KEY));
+  check([tabNew.S.data.settings, tabOld.S.data.settings, stored].every((s) => s.startedOn === '2026-12-06' && s.goals.dip === 12), 'two tabs, one of them still on the old version: the start date of the new tab and the goal of the old tab are in both and in storage',
+    [tabNew.S.data.settings, plain(tabOld.S.data.settings), plain(stored)]);
+});
+
+test('33 devices with nothing new send nothing, however often they look', async (env) => {
+  let p = await bootApp(env, 'P'), c = await bootApp(env, 'C');
+  await converge(env, [p, c]);
+  // a busy stretch on both: each changes its own pieces at the same moments, and both send on their own
+  for (let i = 0; i < 5; i++) {
+    await env.clock.advance(60000);
+    p.S.data.settings.goals['goal-' + i] = i + 1;
+    p.S.save('settings');
+    p.L.updateItem(p.S.data.plans, 'home-tue-2', { sets: [i + 2, i + 2] });
+    p.S.save('plans');
+    c.S.data.settings.dismissed['hint-' + i] = true;
+    c.S.save('settings');
+    c.L.updateItem(c.S.data.plans, 'home-wed-2', { sets: [i + 2, i + 2] });
+    c.S.save('plans');
+    await env.clock.advance(10000);
+  }
+  await converge(env, [p, c]);
+  const all = (d) => Object.keys(d.S.data.settings.goals).length === 5 && Object.keys(d.S.data.settings.dismissed).length === 5 && item(d, 'home-tue-2').sets[0] === 6 && item(d, 'home-wed-2').sets[0] === 6;
+  check(all(p) && all(c) && alike(p.S.data.plans, c.S.data.plans) && alike(p.S.data.settings, c.S.data.settings) && alike(onGitHub(env, 'settings'), p.S.data.settings), 'after a busy stretch on both devices each has everything the other changed',
+    [p.S.data.settings, c.S.data.settings, item(p, 'home-tue-2').sets, item(c, 'home-wed-2').sets]);
+  env.server.reset();
+  for (let i = 0; i < 6; i++) {
+    await wake(env, p);
+    await wake(env, c);
+    p.fire('focus');
+    c.fire('online');
+    await env.clock.advance(5000);
+    p = await reopen(env, p);
+    c = await reopen(env, c);
+    await env.clock.advance(1800000);
+  }
+  check(env.server.count('PUT') === 0 && quiet([p, c]), 'three hours of looking again, getting the focus, going online and reopening on both devices: not one write', env.server.log.filter((r) => r.method === 'PUT').map((r) => r.dev + ' ' + r.path));
+  check(env.server.count('GET') > 10, '(they did look)', env.server.count('GET'));
+  // a save that changes nothing, and a change put back before it was sent, send nothing either
+  p.S.save('plans');
+  p.S.save('settings');
+  const sound = p.S.data.settings.restSound;
+  p.S.data.settings.restSound = !sound;
+  p.S.save('settings');
+  await env.clock.advance(1000);
+  p.S.data.settings.restSound = sound;
+  p.S.save('settings');
+  await env.clock.advance(60000);
+  check(env.server.count('PUT') === 0 && p.S.status().pending === 0, 'nor does a save that changes nothing, or a change that was put back before it was sent', env.server.trace('P'));
+});
+
+test('34 the bookkeeping never gets in the way: odd data, removed pieces, failing storage, a damaged "_sync"', async (env) => {
+  const a = await bootApp(env, 'A'), b = await bootApp(env, 'B');
+  const protoOf = (o) => Object.getPrototypeOf(Object.getPrototypeOf(o));
+  // a. data that is not shaped like the app's programmes travels and merges untouched
+  const odd = {
+    noIds: { id: 'noIds', days: [{ title: 'no id' }, { title: 'no id either' }] },
+    twins: { id: 'twins', days: [{ id: 'd', items: [{ slot: 's', n: 1 }, { slot: 's', n: 2 }] }] },
+    words: 'not a programme',
+    bare: { id: 'bare', days: [{ id: 'only' }], slotSeq: { only: 3 }, extra: { deep: [1, { two: 2 }] } }
+  };
+  Object.assign(a.S.data.plans.programmes, copy(odd));
+  a.S.save('plans');
+  a.S.data.settings.goals['a/b~c'] = 5;
+  a.S.data.settings.future = { x: 1 };
+  a.S.save('settings');
+  await converge(env, [a, b]);
+  const oddOn = (d, want) => Object.keys(want).every((k) => alike(d.S.data.plans.programmes[k], want[k]));
+  check(oddOn(b, odd) && b.S.data.settings.goals['a/b~c'] === 5 && alike(b.S.data.settings.future, { x: 1 }) && exIn(b, 'home-wed-3') === 'dip', 'programmes without day ids, with twin slots or that are plain text, odd goal names and unknown settings arrive as they are',
+    [b.S.data.plans.programmes.noIds, b.S.data.plans.programmes.twins, b.S.data.plans.programmes.words, b.S.data.plans.programmes.bare, b.S.data.settings]);
+  a.offline(true);
+  b.offline(true);
+  await env.clock.advance(1000);
+  a.S.data.plans.programmes.bare.slotSeq.other = 1;
+  a.S.save('plans');
+  await env.clock.advance(1000);
+  b.L.setFirstDay(b.S.data.plans, 'home', 0);
+  b.S.save('plans');
+  b.S.data.settings.goals.a = 1;
+  b.S.save('settings');
+  a.offline(false);
+  b.offline(false);
+  await env.clock.advance(5000);
+  await converge(env, [a, b]);
+  const merged = Object.assign(copy(odd), { bare: { id: 'bare', days: [{ id: 'only' }], slotSeq: { only: 3, other: 1 }, extra: { deep: [1, { two: 2 }] } } });
+  check([a, b].every((d) => oddOn(d, merged) && dows(d) === '0123456' && d.S.data.settings.goals['a/b~c'] === 5 && d.S.data.settings.goals.a === 1), 'and they stay as they are when both devices then change other pieces',
+    [a.S.data.plans.programmes.bare, b.S.data.plans.programmes.bare, dows(a), dows(b), a.S.data.settings.goals, b.S.data.settings.goals]);
+  // b. "_sync" is written to storage and to GitHub, and is never part of the data the app sees or of a backup
+  check(!('_sync' in a.S.data.plans) && !('_sync' in a.S.data.settings) && JSON.stringify(a.S.exportAll()).indexOf('_sync') < 0, 'the app and a backup never see "_sync"', Object.keys(a.S.data.plans));
+  check('_sync' in JSON.parse(a.storage.map.get('calilog_data_plans')) && '_sync' in env.server.json(DIR + 'plans.json') && '_sync' in env.server.json(DIR + 'settings.json'), 'it is in the stored text and in the files on GitHub');
+  // c. a removed piece stays removed when a device that still had it saves something else; the note of the removal is dropped after 180 days
+  a.S.data.settings.goals.old = 1;
+  a.S.save('settings');
+  await converge(env, [a, b]);
+  b.offline(true);
+  await env.clock.advance(1000);
+  delete a.S.data.settings.goals.old;
+  a.S.save('settings');
+  await env.clock.drive(a.S.flush());
+  await env.clock.advance(1000);
+  b.S.data.settings.restSound = false;              // B still has the goal and saves something else
+  b.S.save('settings');
+  b.offline(false);
+  await env.clock.advance(5000);
+  await converge(env, [a, b]);
+  check(!('old' in a.S.data.settings.goals) && !('old' in b.S.data.settings.goals) && !('old' in onGitHub(env, 'settings').goals) && a.S.data.settings.restSound === false, 'a removed goal stays removed when a device that still had it saves something else',
+    [a.S.data.settings.goals, b.S.data.settings.goals]);
+  check(env.server.text(DIR + 'settings.json').indexOf('goals/old') >= 0, 'the file keeps a note of when it was removed');
+  await env.clock.advance(181 * DAY);
+  a.S.data.settings.restSound = true;
+  a.S.save('settings');
+  await env.clock.drive(a.S.flush());
+  check(env.server.text(DIR + 'settings.json').indexOf('goals/old') < 0 && a.S.status().pending === 0, 'after 180 days that note is dropped, so the file does not grow for ever');
+  // d. a merge that cannot be written to storage still lands in memory
+  await env.clock.drive(b.S.pull());
+  b.S.data.settings.goals.late = 2;
+  b.S.save('settings');
+  await env.clock.drive(b.S.flush());
+  a.storage.failSet = true;
+  let threw = null;
+  try { await env.clock.drive(a.S.pull()); } catch (e) { threw = e; }
+  check(!threw && a.S.data.settings.goals.late === 2 && /not letting CaliLog save/.test(a.S.status().lastError || ''), 'a merge that cannot be written to storage still lands in memory, and the storage problem is reported', [threw && String(threw), a.S.status().lastError]);
+  a.storage.failSet = false;
+  a.S.save('settings');
+  check(JSON.parse(a.storage.map.get('calilog_data_settings')).goals.late === 2 && a.S.status().lastError === null, 'once storage works again the merged settings are written', a.S.status().lastError);
+  // e. a "_sync" that is damaged or made up, in a file on GitHub and in a backup
+  const made = [
+    '5', '"text"', '[]', 'null', '{"v":1}', '{"v":1,"f":"x"}', '{"v":2,"z":0,"f":{}}',
+    '{"v":1,"z":99999999999999999,"f":{"__proto__":"9:ab","startedOn":"abc","goals/pull-up":"9e99:zz","restSound":[1,2],"dismissed/gone":"1e400:","pathLevels":"-5:x","goals/x":"99999999999999999:"}}'
+  ];
+  let fine = true;
+  const seen = [];
+  for (let i = 0; i < made.length; i++) {
+    await env.clock.advance(1000);
+    env.server.write(DIR + 'settings.json', '{"updatedAt":' + (env.clock.now() + 1) + ',"startedOn":"2027-01-0' + (i + 1) + '","goals":{"pull-up":' + (i + 1) + '},"_sync":' + made[i] + '}');
+    let bad = null;
+    try { await env.clock.drive(a.S.pull()); } catch (e) { bad = e; }
+    const s = a.S.data.settings;
+    const ok = !bad && s.startedOn === '2027-01-0' + (i + 1) && s.goals['pull-up'] === i + 1 && !('_sync' in s) && protoOf(s) === null && a.S.status().lastError === null;
+    if (!ok) { fine = false; seen.push([made[i], bad && String(bad), copy(s), a.S.status().lastError]); }
+  }
+  check(fine && a.consoleErrors === 0, 'eight files with a damaged or made-up "_sync": each is read for what its values say, without an error', seen);
+  a.S.data.settings.goals.x = 3;                    // the last file dated the removal of this goal, and everything not listed, in the far future
+  a.S.data.settings.startedOn = '2027-02-01';
+  a.S.save('settings');
+  await env.clock.drive(a.S.flush());
+  await env.clock.drive(a.S.pull());
+  check(a.S.data.settings.goals.x === 3 && onGitHub(env, 'settings').goals.x === 3 && onGitHub(env, 'settings').startedOn === '2027-02-01' && a.S.status().pending === 0, 'and a piece dated in the far future can still be changed and synced');
+  const backup = (mode, date) => a.S.importAll('{"app":"CaliLog","version":1,"data":{"settings":{"updatedAt":' + (env.clock.now() + 60000) + ',"startedOn":"' + date + '","_sync":{"v":1,"z":0,"f":{"__proto__":"1:a","startedOn":"5:zz"}}}}}', { mode });
+  const r1 = backup('merge', '2027-03-01');
+  const afterMerge = a.S.data.settings.startedOn;
+  const r2 = backup('replace', '2027-04-01');
+  check(r1.ok && afterMerge === '2027-03-01' && r2.ok && a.S.data.settings.startedOn === '2027-04-01' && !('_sync' in a.S.data.settings) && protoOf(a.S.data.settings) === null, 'a backup that carries a made-up "_sync" is imported for what its values say (merge and replace)', [r1, afterMerge, r2, a.S.data.settings]);
+});
+
+test('35 two tabs on one storage: plan and settings merge piece by piece', async (env) => {
+  const st = new FakeStorage();
+  const t1 = await bootApp(env, 'T1', st, { connect: false }), t2 = await bootApp(env, 'T2', st, { connect: false });
+  const KEYS = ['calilog_data_settings', 'calilog_data_plans'];
+  const tell = (tab) => KEYS.forEach((k) => tab.fire('storage', { key: k, newValue: st.map.get(k) }));
+  const stored = (k) => JSON.parse(st.map.get(k));
+  await env.clock.advance(1000);
+  t2.S.data.settings.goals.dip = 12;
+  t2.S.save('settings');
+  t2.L.setFirstDay(t2.S.data.plans, 'home', 0);
+  t2.S.save('plans');
+  await env.clock.advance(1000);
+  const n1 = t1.changes.length;
+  t1.S.data.settings.restSound = false;             // before tab 1 has heard of tab 2's saves
+  t1.S.save('settings');
+  t1.L.swapExercise(t1.S.data.plans, 'home-wed-3', 'feet-elevated-push-up');
+  t1.S.save('plans');
+  check(t1.S.data.settings.goals.dip === 12 && t1.S.data.settings.restSound === false && dows(t1) === '0123456' && exIn(t1, 'home-wed-3') === 'feet-elevated-push-up', 'the tab that saves second keeps its own changes and takes in the other tab\'s',
+    [t1.S.data.settings, dows(t1), exIn(t1, 'home-wed-3')]);
+  check(t1.changes.length === n1 + 2 && t1.changes.slice(n1).every((e) => e.source === 'remote') && same(t1.changes.slice(n1).map((e) => e.keys[0]), ['settings', 'plans']), 'and announces what it took in', t1.changes.slice(n1));
+  check(stored(KEYS[0]).goals.dip === 12 && stored(KEYS[0]).restSound === false && stored(KEYS[1]).programmes.home.days[0].dow === 0 && stored(KEYS[1]).programmes.home.days[2].items[2].exerciseId === 'feet-elevated-push-up', 'storage holds the changes of both tabs');
+  tell(t2);
+  check(t2.S.data.settings.restSound === false && t2.S.data.settings.goals.dip === 12 && exIn(t2, 'home-wed-3') === 'feet-elevated-push-up' && dows(t2) === '0123456', 'the first tab learns of the second one\'s changes from the storage event',
+    [t2.S.data.settings, exIn(t2, 'home-wed-3'), dows(t2)]);
+  // a whole copy with a later updatedAt and no "_sync" (what a tab on the version before writes) is taken as before
+  await env.clock.advance(1000);
+  const whole = copy(t1.S.data.settings);
+  whole.goals.chin = 7;
+  whole.updatedAt = env.clock.now();
+  st.map.set(KEYS[0], JSON.stringify(whole));
+  const n2 = t2.changes.length;
+  tell(t2);
+  check(t2.S.data.settings.goals.chin === 7 && t2.S.data.settings.goals.dip === 12 && t2.changes.length === n2 + 1 && stored(KEYS[0]).goals.chin === 7, 'a whole newer copy without "_sync" arriving in storage is taken in and announced', [t2.S.data.settings, t2.changes.slice(n2)]);
+  const again = await reopen(env, t2);
+  check(again.S.data.settings.goals.chin === 7 && again.S.data.settings.restSound === false && dows(again) === '0123456' && exIn(again, 'home-wed-3') === 'feet-elevated-push-up', 'and a reload shows all of it');
+});
+
+test('36 exercises added, removed and changed on both devices: every edit lands, in a sensible place', async (env) => {
+  const a = await bootApp(env, 'A'), b = await bootApp(env, 'B');
+  await converge(env, [a, b]);
+  const apart = async (onA, onB) => {               // both offline; A edits a second before B; then both come back
+    a.offline(true);
+    b.offline(true);
+    await env.clock.advance(60000);
+    onA();
+    a.S.save('plans');
+    await env.clock.advance(1000);
+    onB();
+    b.S.save('plans');
+    await env.clock.advance(1000);
+    a.offline(false);
+    await env.clock.advance(5000);
+    b.offline(false);
+    await env.clock.advance(5000);
+    await converge(env, [a, b]);
+  };
+  const agree = () => alike(a.S.data.plans, b.S.data.plans) && alike(onGitHub(env, 'plans'), a.S.data.plans) && quiet([a, b]);
+  check(daySlots(a, 'home-mon') === 'home-mon-1 home-mon-2 home-mon-3 home-mon-4 home-mon-5 home-mon-6 home-mon-7', 'the first plan day starts with its seven default items, the cool-down last', daySlots(a, 'home-mon'));
+  // A adds an exercise to the first plan day; B, not knowing of it, removes another one from the same day
+  let added = null;
+  await apart(() => { added = a.L.addItem(a.S.data.plans, 'home', 'home-mon', 'dip'); }, () => { b.L.removeItem(b.S.data.plans, 'home-mon-5'); });
+  const want = 'home-mon-1 home-mon-2 home-mon-3 home-mon-4 home-mon-6 home-mon-x1 home-mon-7';
+  check(added && added.slot === 'home-mon-x1' && daySlots(a, 'home-mon') === want && daySlots(b, 'home-mon') === want && exIn(b, 'home-mon-x1') === 'dip', 'an exercise added on one device and another removed on the other: both happen, and the added one sits in front of the cool-down',
+    [daySlots(a, 'home-mon'), daySlots(b, 'home-mon')]);
+  check(agree() && home(b).slotSeq['home-mon'] === 1, 'both devices and GitHub hold the same plan (and the counter that keeps slot names from being reused)', [home(a).slotSeq, home(b).slotSeq]);
+  // both add to different days
+  await apart(() => { a.L.addItem(a.S.data.plans, 'home', 'home-tue', 'dip'); }, () => { b.L.addItem(b.S.data.plans, 'home', 'home-sat', 'chin-up'); });
+  check([a, b].every((d) => exIn(d, 'home-tue-x1') === 'dip' && exIn(d, 'home-sat-x1') === 'chin-up' && daySlots(d, 'home-sat').split(' ').pop() === 'home-sat-x1') && agree(), 'exercises added to different days on the two devices are both there',
+    [daySlots(a, 'home-tue'), daySlots(b, 'home-sat')]);
+  // A removes an exercise; B, not knowing of it, changes its target a second later: the later edit keeps the exercise
+  await apart(() => { a.L.removeItem(a.S.data.plans, 'home-wed-4'); }, () => { b.L.updateItem(b.S.data.plans, 'home-wed-4', { sets: [5, 5] }); });
+  check([a, b].every((d) => !!item(d, 'home-wed-4') && item(d, 'home-wed-4').sets.join() === '5,5' && daySlots(d, 'home-wed').split(' ').length === 8) && agree(), 'an exercise removed on one device and changed later on the other is kept, with the change',
+    [daySlots(a, 'home-wed'), daySlots(b, 'home-wed')]);
+  // the other way round: changed first, removed later: it is removed
+  await apart(() => { a.L.updateItem(a.S.data.plans, 'home-wed-5', { sets: [5, 5] }); }, () => { b.L.removeItem(b.S.data.plans, 'home-wed-5'); });
+  check([a, b].every((d) => !item(d, 'home-wed-5')) && agree(), 'an exercise changed on one device and removed later on the other is removed', [daySlots(a, 'home-wed'), daySlots(b, 'home-wed')]);
+  // the order of a day changed on one device while the other adds an exercise to it
+  await apart(() => { a.L.moveItem(a.S.data.plans, 'home-fri-2', 1); }, () => { b.L.addItem(b.S.data.plans, 'home', 'home-fri', 'dip'); });
+  check([a, b].every((d) => daySlots(d, 'home-fri') === 'home-fri-1 home-fri-3 home-fri-2 home-fri-4 home-fri-5 home-fri-6 home-fri-x1 home-fri-7') && agree(), 'a day reordered on one device and added to on the other keeps the new order and the added exercise',
+    [daySlots(a, 'home-fri'), daySlots(b, 'home-fri')]);
+  // known limit: both devices add an exercise to the SAME day before syncing. The app names both slots alike
+  // (CaliLogic.addItem: <day>-x<n>), so there is one slot and the later add wins it; the devices still agree
+  await apart(() => { a.L.addItem(a.S.data.plans, 'home', 'home-thu', 'dip'); }, () => { b.L.addItem(b.S.data.plans, 'home', 'home-thu', 'chin-up'); });
+  check([a, b].every((d) => exIn(d, 'home-thu-x1') === 'chin-up' && daySlots(d, 'home-thu') === 'home-thu-1 home-thu-2 home-thu-3 home-thu-x1') && agree(), 'two exercises added to the same day at once share one slot name: the later one has it, on both devices',
+    [daySlots(a, 'home-thu'), exIn(a, 'home-thu-x1'), exIn(b, 'home-thu-x1')]);
+  env.server.reset();
+  for (let i = 0; i < 3; i++) { await wake(env, a); await wake(env, b); }
+  check(env.server.count('PUT') === 0, 'and after all that neither device has anything left to send', env.server.trace('A').concat(env.server.trace('B')));
+});
+
+test('37 a backup merged in updates and adds pieces, takes nothing away and claims nothing it did not change', async (env) => {
+  const a = await bootApp(env, 'A'), b = await bootApp(env, 'B');
+  a.S.data.settings.startedOn = '2026-12-06';
+  a.S.data.settings.goals.dip = 10;
+  a.S.save('settings');
+  a.L.addItem(a.S.data.plans, 'home', 'home-mon', 'dip');
+  a.S.save('plans');
+  await converge(env, [a, b]);
+  await env.clock.advance(60000);
+  // a backup from elsewhere, newer than what is here: another start date, another goal, the default plan (no added exercise)
+  const other = await bootApp(env, 'X', null, { connect: false });
+  other.S.data.settings.startedOn = '2026-11-02';
+  other.S.data.settings.goals['pull-up'] = 8;
+  other.S.save('settings');
+  other.L.updateItem(other.S.data.plans, 'home-tue-2', { sets: [5, 5] });
+  other.S.save('plans');
+  const r = a.S.importAll(other.S.exportAll(), { mode: 'merge' });
+  check(r.ok && a.S.data.settings.startedOn === '2026-11-02' && a.S.data.settings.goals['pull-up'] === 8 && item(a, 'home-tue-2').sets.join() === '5,5', 'merge: what the newer backup changed is taken (start date, a goal, a target)', [r, a.S.data.settings]);
+  check(a.S.data.settings.goals.dip === 10 && exIn(a, 'home-mon-x1') === 'dip', 'merge: what this device has and the backup lacks stays (a goal, an added exercise)', [a.S.data.settings.goals, daySlots(a, 'home-mon')]);
+  await converge(env, [a, b]);
+  check(alike(a.S.data.settings, b.S.data.settings) && alike(a.S.data.plans, b.S.data.plans) && b.S.data.settings.goals['pull-up'] === 8 && b.S.data.settings.goals.dip === 10, 'and the other device ends up with the same');
+  // merging this device's own backup changes nothing, and does not make its pieces look newer than they are:
+  // a change the other device made earlier, and has not sent yet, still arrives
+  b.offline(true);
+  await env.clock.advance(60000);
+  b.S.data.settings.restSound = false;
+  b.S.save('settings');
+  await env.clock.advance(60000);
+  a.S.data.settings.goals.dip = 12;
+  a.S.save('settings');
+  await env.clock.drive(a.S.flush());
+  await env.clock.advance(60000);
+  const nChanges = a.changes.length;
+  const own = a.S.importAll(a.S.exportAll(), { mode: 'merge' });
+  check(own.ok && /Nothing changed/.test(own.message) && a.changes.length === nChanges, 'merging the device\'s own backup changes nothing', own);
+  b.offline(false);
+  await env.clock.advance(5000);
+  await converge(env, [a, b]);
+  check([a, b].every((d) => d.S.data.settings.restSound === false && d.S.data.settings.goals.dip === 12), 'and a change made earlier on the other device still arrives afterwards', [a.S.data.settings, b.S.data.settings]);
+  // replace is the opposite: the device ends up exactly like the file, and so does the other device
+  const file = other.S.exportAll();
+  const rep = a.S.importAll(file, { mode: 'replace' });
+  await converge(env, [a, b]);
+  check(rep.ok && [a, b].every((d) => alike(content(d.S.data.settings), content(file.data.settings)) && alike(content(d.S.data.plans), content(file.data.plans))), 'replace: both devices end up exactly like the file (the goal and the added exercise that were only here are gone)',
+    [a.S.data.settings, b.S.data.settings, daySlots(b, 'home-mon')]);
+});
+
+test('38 random edits on three devices always end in the same plan and settings everywhere, and then in silence', async () => {
+  let seed = 20261203;
+  const rnd = (n) => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return Math.floor(seed / 4294967296 * n); };
+  const pick = (list) => list[rnd(list.length)];
+  const EX = ['dip', 'chin-up', 'pull-up', 'diamond-push-up', 'feet-elevated-push-up', 'pike-push-up'];
+  const DAYS = ['home-mon', 'home-tue', 'home-wed', 'home-thu', 'home-fri', 'home-sat'];
+  const work = (d) => home(d).days.reduce((list, day) => list.concat((day.items || []).filter((i) => i && !('routine' in i)).map((i) => i.slot)), []);
+  // what the screens do to the plan and the settings (CaliLogic's own functions), each followed by a save
+  const EDITS = [
+    ['plans', (d) => { d.L.setFirstDay(d.S.data.plans, 'home', rnd(7)); }],
+    ['plans', (d) => { const s = work(d); if (s.length) d.L.swapExercise(d.S.data.plans, pick(s), pick(EX)); }],
+    ['plans', (d) => { const s = work(d); if (s.length) d.L.updateItem(d.S.data.plans, pick(s), { sets: [1 + rnd(5), 6] }); }],
+    ['plans', (d) => { d.L.addItem(d.S.data.plans, 'home', pick(DAYS), pick(EX)); }],
+    ['plans', (d) => { const s = work(d); if (s.length > 6) d.L.removeItem(d.S.data.plans, pick(s)); }],
+    ['plans', (d) => { const s = work(d); if (s.length) d.L.moveItem(d.S.data.plans, pick(s), rnd(2) ? 1 : -1); }],
+    ['plans', (d) => { d.S.data.plans.active = rnd(2) ? 'gym' : 'home'; }],
+    ['plans', (d) => { if (rnd(4) === 0) d.L.resetProgramme(d.S.data.plans, 'home'); }],
+    ['settings', (d) => { d.S.data.settings.startedOn = rnd(5) === 0 ? null : '2026-12-' + (10 + rnd(18)); }],
+    ['settings', (d) => { const g = 'goal-' + rnd(4); if (rnd(3) === 0) delete d.S.data.settings.goals[g]; else d.S.data.settings.goals[g] = 1 + rnd(20); }],
+    ['settings', (d) => { d.S.data.settings.dismissed['hint-' + rnd(6)] = true; }],
+    ['settings', (d) => { d.S.data.settings.restSound = rnd(2) === 0; }],
+    ['settings', (d) => { d.S.data.settings.pathLevels['path-' + rnd(3)] = rnd(5); }],
+    ['settings', (d) => { if (!d.S.data.settings.startedOn) d.S.data.settings.startedOn = '2026-12-0' + (1 + rnd(9)); }, { stamp: false }]
+  ];
+  const wellFormed = (d) => {
+    const days = home(d).days, week = days.map((x) => x.dow).slice().sort().join('');
+    return week === '0123456' && days.every((day) => new Set(day.items.map((i) => i.slot)).size === day.items.length);
+  };
+  const run = async (olds) => {
+    const sub = { clock: new Clock(START) };
+    sub.server = new FakeGitHub(sub.clock);
+    const devs = [];
+    for (const name of ['A', 'B', 'C']) devs.push(await bootApp(sub, name, null, { old: olds.indexOf(name) >= 0 }));
+    const off = new Set();
+    const steps = 30 + rnd(30);
+    for (let i = 0; i < steps; i++) {
+      const at = rnd(devs.length), d = devs[at], r = rnd(100);
+      // With an old device in the group no two saves share a moment: the version before cannot settle two saves of the
+      // same millisecond (its documented tie rule: each device keeps its own copy until its next save).
+      if (olds.length) await sub.clock.advance(10 + rnd(50));
+      if (r < 55) { const e = pick(EDITS); e[1](d); d.S.save(e[0], d.old ? undefined : e[2]); }   // (the app of the version before saves the filled-in start date like any change)
+      else if (r < 65) { if (off.has(at)) off.delete(at); else off.add(at); d.offline(off.has(at)); }
+      else if (r < 85) await sub.clock.advance(pick([0, 1, 700, 5000, 90000]));
+      else if (r < 93) await wake(sub, d);
+      else if (!off.has(at)) devs[at] = await reopen(sub, d);
+    }
+    await sub.clock.advance(1000);
+    devs.forEach((d, i) => { if (off.has(i)) d.offline(false); });
+    await sub.clock.advance(10000);
+    // (the content, not updatedAt: a device that set a piece to the value the others already had has nothing to
+    // send, and keeps the later time of its own save to itself until it matters)
+    const view = (d) => [content(d.S.data.plans), content(d.S.data.settings)];
+    const agreed = () => devs.every((d) => alike(view(d), view(devs[0]))) && alike([content(onGitHub(sub, 'plans')), content(onGitHub(sub, 'settings'))], view(devs[0])) && devs.every((d) => d.S.status().pending === 0);
+    let rounds = 0;
+    while (rounds < 8 && !(rounds >= 2 && agreed())) { rounds++; for (const d of devs) await wake(sub, d); }
+    const settled = agreed();
+    sub.server.reset();
+    for (let i = 0; i < 3; i++) for (const d of devs) await wake(sub, d);
+    const silent = sub.server.count('PUT') === 0;
+    const sound = devs.every(wellFormed) && devs.every((d) => d.consoleErrors === 0 && d.S.status().lastError === null);
+    return settled && silent && sound ? null : { olds: olds, settled: settled, silent: silent, sound: sound, rounds: rounds, puts: sub.server.log.filter((x) => x.method === 'PUT').map((x) => x.dev + ' ' + x.path).slice(0, 6),
+      week: devs.map((d) => home(d).days.map((x) => x.dow).join('')), errors: devs.map((d) => d.S.status().lastError) };
+  };
+  // 10 + 8 histories by default; "--deep" runs twenty times as many (a few minutes, so without the watchdog)
+  const scale = process.argv.indexOf('--deep') >= 0 ? 20 : 1;
+  if (scale > 1) clearTimeout(watchdog);
+  const failed = [];
+  for (let i = 0; i < 10 * scale; i++) { const before = seed, bad = await run([]); if (bad) failed.push(Object.assign({ run: i, seed: before }, bad)); }
+  check(failed.length === 0, (10 * scale) + ' random histories on three devices: every device and GitHub end with the same plan and settings, a whole week, no error, and nothing more to send', failed.slice(0, 3));
+  const mixed = [];
+  for (let i = 0; i < 8 * scale; i++) { const before = seed, bad = await run(i % 4 === 3 ? ['B', 'C'] : ['C']); if (bad) mixed.push(Object.assign({ run: i, seed: before }, bad)); }
+  check(mixed.length === 0, (8 * scale) + ' random histories with one or two of the devices still on the version before: the same', mixed.slice(0, 3));
+});
+
+let watchdog = null;
 (async () => {
-  const only = process.argv[2];
-  const watchdog = setTimeout(() => { console.log('FAIL the test run hung (60 s)'); process.exit(1); }, 60000);
+  const only = process.argv.slice(2).filter((a) => a.indexOf('--') !== 0)[0];
+  watchdog = setTimeout(() => { console.log('FAIL the test run hung (120 s)'); process.exit(1); }, 120000);
   for (const t of tests) {
     if (only && t.name.indexOf(only) < 0) continue;
     current = t.name;
