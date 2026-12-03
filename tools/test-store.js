@@ -20,14 +20,25 @@
  *                run when a request arrives, before it is answered: they can change files to cause a 409). It logs every
  *                request and flags two PUTs from one device overlapping (on one path, or at all).
  *   makeDevice   loads store.js into its own vm context with a stubbed window / document / navigator and its own
- *                storage. "Reloading the page" = a new device on the same FakeStorage.
+ *                storage. "Reloading the page" = a new device on the same FakeStorage. With { old: true } the device
+ *                runs the store of the version that was online before plans and settings were merged per field
+ *                (tools/fixtures/store-published-537b06d5.js, a byte-for-byte copy of js/store.js at commit d333199,
+ *                published on 3 Dec 2026 as version 537b06d5), so tests can put an old device next to a new one.
+ *                Every device also loads js/library.js and js/logic.js (dev.Lib, dev.L): plan edits in the tests are
+ *                the app's own (CaliLogic.setFirstDay, swapExercise, ...), on the real default programmes.
+ *   bootApp      a device started the way CaliApp.boot() starts the store: init(), then the default programmes are
+ *                filled in with save('plans', { stamp: false }), then (unless connect is false) configure().
  */
 'use strict';
 const vm = require('vm');
 const fs = require('fs');
 const path = require('path');
 
-const SCRIPT = new vm.Script(fs.readFileSync(path.join(__dirname, '..', 'js', 'store.js'), 'utf8'), { filename: 'store.js' });
+const script = (...parts) => new vm.Script(fs.readFileSync(path.join(__dirname, '..', ...parts), 'utf8'), { filename: parts[parts.length - 1] });
+const SCRIPT = script('js', 'store.js');
+const OLD_SCRIPT = script('tools', 'fixtures', 'store-published-537b06d5.js');
+const LIB_SCRIPT = script('js', 'library.js');
+const LOGIC_SCRIPT = script('js', 'logic.js');
 const DAY = 86400000;
 const START = new Date(2026, 5, 15, 12, 0, 0).getTime();     // local noon, 15 June 2026
 const DIR = 'data/cali/';
@@ -38,6 +49,10 @@ const tick = () => new Promise((resolve) => setImmediate(resolve));
 const settle = async () => { for (let i = 0; i < 4; i++) await tick(); };
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const copy = (v) => JSON.parse(JSON.stringify(v));
+// The same content whatever the order of the keys (two devices may list the same goals in a different order).
+const sorted = (v) => (Array.isArray(v) ? v.map(sorted) : v && typeof v === 'object'
+  ? Object.keys(v).sort().reduce((o, k) => { o[k] = sorted(v[k]); return o; }, {}) : v);
+const alike = (a, b) => JSON.stringify(sorted(copy(a))) === JSON.stringify(sorted(copy(b)));
 
 class Clock {
   constructor(start) { this.t = start; this.timers = []; this.seq = 0; }
@@ -211,7 +226,8 @@ class FakeGitHub {
   }
 }
 
-function makeDevice(name, env, storage) {
+function makeDevice(name, env, storage, opts) {
+  const old = !!(opts && opts.old);
   const store = storage || new FakeStorage();
   const winL = {}, docL = {};
   const adder = (bag) => (type, fn) => { (bag[type] = bag[type] || []).push(fn); };
@@ -222,10 +238,13 @@ function makeDevice(name, env, storage) {
     document: { visibilityState: 'visible', addEventListener: adder(docL) }
   };
   win.window = win;
-  SCRIPT.runInContext(vm.createContext(win));
+  const context = vm.createContext(win);
+  (old ? OLD_SCRIPT : SCRIPT).runInContext(context);
+  LIB_SCRIPT.runInContext(context);
+  LOGIC_SCRIPT.runInContext(context);
   const S = win.CaliStore;
   const dev = {
-    name, S, win, storage: store, skew: 0, changes: [], syncs: [], consoleErrors: 0,
+    name, S, win, old, Lib: win.CaliLib, L: win.CaliLogic, storage: store, skew: 0, changes: [], syncs: [], consoleErrors: 0,
     fire: (type, ev) => { (winL[type] || []).forEach((fn) => fn(ev || { type })); },
     visibility: (state) => { win.document.visibilityState = state; (docL.visibilitychange || []).forEach((fn) => fn({ type: 'visibilitychange' })); },
     offline: (off) => {
@@ -247,8 +266,8 @@ function makeDevice(name, env, storage) {
   return dev;
 }
 // A device that has run init() and (unless connect is false) configure().
-async function boot(env, name, storage, connect) {
-  const d = makeDevice(name, env, storage);
+async function boot(env, name, storage, connect, opts) {
+  const d = makeDevice(name, env, storage, opts);
   await env.clock.drive(d.S.init());
   if (connect !== false) {
     const r = await env.clock.drive(d.S.configure(CFG));
@@ -256,13 +275,41 @@ async function boot(env, name, storage, connect) {
   }
   return d;
 }
-// "Reload the page": a new context on the same storage; init() then runs its background pull.
-async function reload(env, old, online) {
-  const d = makeDevice(old.name, env, old.storage);
+// "Reload the page": a new context on the same storage; init() then runs its background pull. The device keeps the
+// version it had unless opts says otherwise.
+async function reload(env, old, online, opts) {
+  const d = makeDevice(old.name, env, old.storage, opts || { old: old.old });
   if (online === false) d.win.navigator.onLine = false;
   await env.clock.drive(d.S.init());
   await env.clock.advance(0);
   return d;
+}
+// What CaliApp.boot() does right after init(): fill in the default programmes without claiming an edit.
+function seedPlans(d) { if (d.L.ensurePlans(d.S.data.plans)) d.S.save('plans', { stamp: false }); }
+// A device started the way the app starts it (see the header). opts: { old, connect }.
+async function bootApp(env, name, storage, opts) {
+  const d = makeDevice(name, env, storage, opts);
+  await env.clock.drive(d.S.init());
+  seedPlans(d);
+  if (!opts || opts.connect !== false) {
+    const r = await env.clock.drive(d.S.configure(CFG));
+    if (!r.ok) throw new Error('configure failed: ' + r.message);
+  }
+  return d;
+}
+// The app is closed and opened again on that device; with { old: false } it comes back on the new version.
+async function reopen(env, dev, opts) {
+  const d = await reload(env, dev, undefined, opts);
+  seedPlans(d);
+  await env.clock.advance(0);
+  return d;
+}
+// The page comes back to the front after a while: the store looks at GitHub again (and pushes what is pending).
+async function wake(env, dev) {
+  dev.visibility('hidden');
+  await env.clock.advance(61000);
+  dev.visibility('visible');
+  await env.clock.advance(1000);
 }
 function session(S, date, extra) {
   return Object.assign({ id: S.uid('s'), date, programmeId: 'home', dayId: 'day-a', title: 'Day A', startedAt: null, finishedAt: null,
