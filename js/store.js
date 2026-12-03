@@ -155,9 +155,11 @@
  *     text). Adding or removing an item does not count as a change of the order (it keeps its time), whoever did it,
  *     so it never undoes a reordering made elsewhere. A day the winning order of days does not name is dropped (no
  *     screen adds or reorders days today).
- *     Known limits: CaliLogic names added slots <day>-x<n>, so two devices that each add an exercise to the same day
- *     before syncing use the same slot, and the later one has it. An exercise that was removed on one device and
- *     comes back through a later edit elsewhere can land where new exercises go instead of in its old place.
+ *     Added exercises: CaliLogic names an added slot <day>-x<n>-<tag>, with a tag of its own for every add, so two
+ *     devices that each add an exercise to the same day before syncing keep both. (An app version before that named
+ *     them <day>-x<n>: two devices on such a version use the same slot, and the later one has it.)
+ *     Known limit: an exercise that was removed on one device and comes back through a later edit elsewhere can land
+ *     where new exercises go instead of in its old place.
  *     Defaults are not edits. What the app fills in by itself in a plan nobody has changed yet has time 0 (see save,
  *     opts.stamp). A plan that holds nothing but such defaults (a new device, a browser that lost its storage) is
  *     never merged into another plan and never written over a file that is there, and it gives way as a whole to a

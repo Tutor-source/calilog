@@ -2671,6 +2671,93 @@ test('41 two devices that take the update with different stored copies: what the
     [merged, n.S.data.settings, daySlots(n, 'home-mon'), exIn(n, 'home-wed-3')]);
 });
 
+test('42 an exercise added to the same day on two devices before they sync: both stay, on both', async (env) => {
+  const a = await bootApp(env, 'A'), b = await bootApp(env, 'B');
+  await env.clock.advance(5000);
+  a.L.updateItem(a.S.data.plans, 'home-tue-2', { sets: [5, 5] });     // the plan is in use
+  a.S.save('plans');
+  await converge(env, [a, b]);
+  // as the app adds an exercise: with a tag of its own in the slot name (CaliApp.slotTag)
+  const add = (d, dayId, exerciseId) => { const it = d.L.addItem(d.S.data.plans, 'home', dayId, exerciseId, { tag: d.S.uid('').slice(-6) }); d.S.save('plans'); return it.slot; };
+  const friday = (plans) => plans.programmes.home.days.find((x) => x.id === 'home-fri').items;
+  a.offline(true);
+  b.offline(true);
+  await env.clock.advance(60000);
+  const sa = add(a, 'home-fri', 'dip');
+  await env.clock.advance(60000);
+  const sb = add(b, 'home-fri', 'chin-up');
+  check(sa !== sb && /^home-fri-x1-[a-z0-9]{6}$/.test(sa) && /^home-fri-x1-[a-z0-9]{6}$/.test(sb), 'each device gives the exercise it adds a name of its own', [sa, sb]);
+  a.offline(false);
+  b.offline(false);
+  await env.clock.advance(10000);
+  await converge(env, [a, b]);
+  check([a, b].every((d) => exIn(d, sa) === 'dip' && exIn(d, sb) === 'chin-up' && friday(d.S.data.plans).length === 9), 'after the sync both added exercises are in the day, on both devices', [daySlots(a, 'home-fri'), daySlots(b, 'home-fri')]);
+  check(daySlots(a, 'home-fri') === daySlots(b, 'home-fri') && friday(a.S.data.plans)[8].slot === 'home-fri-7' && daySlots(a, 'home-fri').indexOf('home-fri-1 home-fri-2 home-fri-3 home-fri-4 home-fri-5 home-fri-6 ') === 0,
+    'in the same order on both: after the exercises that were there, in front of the cool-down', [daySlots(a, 'home-fri'), daySlots(b, 'home-fri')]);
+  check(friday(onGitHub(env, 'plans')).length === 9 && friday(onGitHub(env, 'plans')).some((it) => it.slot === sa) && friday(onGitHub(env, 'plans')).some((it) => it.slot === sb), 'and both are on GitHub');
+  env.server.reset();
+  for (let i = 0; i < 3; i++) { await wake(env, a); await wake(env, b); }
+  check(env.server.count('PUT') === 0 && quiet([a, b]), 'nothing more is written afterwards', env.server.trace('A').concat(env.server.trace('B')));
+  // one of the two apps is older and adds without a tag: its name is different too
+  a.offline(true);
+  b.offline(true);
+  await env.clock.advance(60000);
+  const sc = add(a, 'home-sat', 'dip');
+  const plainItem = b.L.addItem(b.S.data.plans, 'home', 'home-sat', 'chin-up');
+  b.S.save('plans');
+  a.offline(false);
+  b.offline(false);
+  await env.clock.advance(10000);
+  await converge(env, [a, b]);
+  check(plainItem.slot === 'home-sat-x1' && [a, b].every((d) => exIn(d, sc) === 'dip' && exIn(d, 'home-sat-x1') === 'chin-up'), 'an exercise added with a tag and one added without both stay as well', [daySlots(a, 'home-sat'), daySlots(b, 'home-sat')]);
+});
+
+test('43 Undo of a swap and of a removal puts back only its own change: what the other device changed meanwhile stays', async (env) => {
+  const a = await bootApp(env, 'A'), b = await bootApp(env, 'B');
+  await env.clock.advance(5000);
+  a.L.updateItem(a.S.data.plans, 'home-tue-2', { sets: [5, 5] });
+  a.S.save('plans');
+  await converge(env, [a, b]);
+  // A swaps an exercise that is in three days, then removes another one; each time with a copy taken before, as the screen does
+  await env.clock.advance(60000);
+  const beforeSwap = copy(a.S.data.plans);
+  const swapped = a.L.swapExercise(a.S.data.plans, 'home-mon-3', 'dip', { allMatching: true });
+  a.S.save('plans');
+  const beforeRemove = copy(a.S.data.plans);
+  a.L.removeItem(a.S.data.plans, 'home-sat-4');
+  a.S.save('plans');
+  await env.clock.drive(a.S.flush());
+  check(swapped.length === 3 && exIn(a, 'home-fri-2') === 'dip' && !item(a, 'home-sat-4'), 'one device swaps an exercise in three days and removes another');
+  // in the seconds after, B (which has not fetched) moves the week and changes two targets; that arrives on A
+  await env.clock.advance(1000);
+  b.L.setFirstDay(b.S.data.plans, 'home', 0);
+  b.S.save('plans');
+  b.L.updateItem(b.S.data.plans, 'home-mon-4', { sets: [4, 4] });
+  b.L.updateItem(b.S.data.plans, 'home-sat-2', { sets: [6, 6] });
+  b.S.save('plans');
+  await env.clock.drive(b.S.flush());
+  await env.clock.drive(a.S.pull());
+  check(dows(a) === '0123456' && item(a, 'home-mon-4').sets.join() === '4,4' && item(a, 'home-sat-2').sets.join() === '6,6' && exIn(a, 'home-fri-2') === 'dip', 'the other device\'s changes arrive while Undo is still on offer');
+  // A presses Undo for both
+  await env.clock.advance(1000);
+  const back = a.L.restoreSwap(a.S.data.plans, beforeSwap, swapped);
+  a.S.save('plans');
+  const put = a.L.restoreItem(a.S.data.plans, beforeRemove, 'home-sat-4');
+  a.S.save('plans');
+  await converge(env, [a, b]);
+  check(back.length === 3 && [a, b].every((d) => exIn(d, 'home-mon-3') === 'tuck-l-sit' && exIn(d, 'home-wed-7') === 'tuck-l-sit' && exIn(d, 'home-fri-2') === 'tuck-l-sit'), 'Undo puts the earlier exercise back in all three days, on both devices', [back, exIn(a, 'home-mon-3'), exIn(b, 'home-wed-7')]);
+  check(put === true && [a, b].every((d) => daySlots(d, 'home-sat') === 'home-sat-1 home-sat-2 home-sat-3 home-sat-4 home-sat-5 home-sat-6' && exIn(d, 'home-sat-4') === 'pike-push-up'), 'and the removed exercise back in its place', [daySlots(a, 'home-sat'), daySlots(b, 'home-sat')]);
+  check([a, b].every((d) => dows(d) === '0123456' && item(d, 'home-mon-4').sets.join() === '4,4' && item(d, 'home-sat-2').sets.join() === '6,6' && item(d, 'home-tue-2').sets.join() === '5,5'),
+    'what the other device changed in those seconds is still there on both: the moved week and the two targets', [dows(a), dows(b), item(a, 'home-mon-4').sets, item(b, 'home-sat-2').sets]);
+  check(alike(content(a.S.data.plans), content(b.S.data.plans)) && alike(content(a.S.data.plans), content(onGitHub(env, 'plans'))) && quiet([a, b]), 'both devices and GitHub hold the same plan, and nothing is left to send');
+  // an Undo with nothing to put back changes nothing and sends nothing
+  env.server.reset();
+  const again = a.L.restoreItem(a.S.data.plans, beforeRemove, 'home-sat-4');
+  a.S.save('plans');
+  await env.clock.advance(10000);
+  check(again === false && env.server.count('PUT') === 0, 'pressing Undo when the exercise is already back changes nothing and sends nothing', env.server.trace('A'));
+});
+
 let watchdog = null;
 (async () => {
   const only = process.argv.slice(2).filter((a) => a.indexOf('--') !== 0)[0];

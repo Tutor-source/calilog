@@ -319,6 +319,31 @@ check('addItem: a removed added slot is never handed out again (programme.slotSe
   qd.items.splice(qd.items.length - 1, 0, Object.assign(clone(qd.items[1]), { slot: qd.id + '-x7' }));
   assert.strictEqual(L.addItem(q, 'home', qd.id, 'dip').slot, qd.id + '-x8');
 });
+check('addItem: with a tag the slot is <day>-x<n>-<tag>, so two devices that add to the same day do not name the same slot', () => {
+  const p = freshPlans(), q = freshPlans();
+  const day = homeDay(p, 1);
+  const a = L.addItem(p, 'home', day.id, 'push-up', { tag: 'k3f9' }).slot;         // one device
+  const b = L.addItem(q, 'home', homeDay(q, 1).id, 'dip', { tag: 'zz01' }).slot;   // the other: same day, same count
+  assert.strictEqual(a, day.id + '-x1-k3f9');
+  assert.strictEqual(b, day.id + '-x1-zz01');
+  assert.strictEqual(L.findItem(p, a).item.exerciseId, 'push-up');
+  // the count goes on across tagged and plain slots
+  assert.strictEqual(L.addItem(p, 'home', day.id, 'dip').slot, day.id + '-x2');
+  assert.strictEqual(L.addItem(p, 'home', day.id, 'dip', { tag: 'ab12' }).slot, day.id + '-x3-ab12');
+  assert.strictEqual(p.programmes.home.slotSeq[day.id], 3);
+  // ...also without the counter (older data): the number of a tagged slot is read from its name
+  delete p.programmes.home.slotSeq;
+  assert.strictEqual(L.addItem(p, 'home', day.id, 'dip', { tag: 'cd34' }).slot, day.id + '-x4-cd34');
+  // a removed tagged slot is not handed out again, not even with the same tag
+  L.removeItem(p, day.id + '-x4-cd34');
+  assert.strictEqual(L.addItem(p, 'home', day.id, 'dip', { tag: 'cd34' }).slot, day.id + '-x5-cd34');
+  // a tag is cleaned to lower-case letters and digits, eight at most; when nothing is left there is no tag
+  assert.strictEqual(L.addItem(p, 'home', day.id, 'dip', { tag: 'A_b/C-1 2:3456789' }).slot, day.id + '-x6-abc12345');
+  assert.strictEqual(L.addItem(p, 'home', day.id, 'dip', { tag: '///' }).slot, day.id + '-x7');
+  assert.strictEqual(L.addItem(p, 'home', day.id, 'dip', { tag: 42 }).slot, day.id + '-x8');
+  const all = slotsOf(p);
+  assert.strictEqual(new Set(all).size, all.length, 'every slot unique');
+});
 check('addItem: slot is unique against slots of the other programme too', () => {
   const p = freshPlans();
   const gymDay = p.programmes.gym.days[0];
@@ -370,6 +395,96 @@ check('moveItem: moves down and up, refuses at both edges and for delta 0', () =
   assert.strictEqual(L.moveItem(p, 'nope', 1), false);
   assert.strictEqual(L.moveItem(p, orig[0], 2), true);
   eq(ids().slice(0, 3), [orig[1], orig[2], orig[0]]);
+});
+check('restoreSwap: puts back only what the swap changed, and only in the slots that are still there', () => {
+  const p = freshPlans();
+  const FIELDS = ['exerciseId', 'range', 'unit', 'perSide', 'note', 'altExerciseId'];
+  const before = clone(p);
+  const changed = L.swapExercise(p, 'home-mon-3', 'dip', { allMatching: true });      // tuck-l-sit is in three days
+  eq(changed.slice().sort(), ['home-fri-2', 'home-mon-3', 'home-wed-7']);
+  // meanwhile, as if from the other device: a target in one of those slots, another exercise, and one slot removed
+  L.updateItem(p, 'home-mon-3', { sets: [7, 7], restSec: 45 });
+  L.updateItem(p, 'home-mon-4', { sets: [9, 9] });
+  L.removeItem(p, 'home-wed-7');
+  const back = L.restoreSwap(p, before, changed);
+  eq(back.slice().sort(), ['home-fri-2', 'home-mon-3']);                               // the removed slot is not reported
+  for (const slot of back) {
+    const now = L.findItem(p, slot).item, was = L.findItem(before, slot).item;
+    for (const k of FIELDS) eq(now[k], was[k]);
+    assert.strictEqual(now.exerciseId, 'tuck-l-sit');
+  }
+  eq(L.findItem(p, 'home-mon-3').item.sets, [7, 7]);                                   // not part of a swap: stays
+  assert.strictEqual(L.findItem(p, 'home-mon-3').item.restSec, 45);
+  eq(L.findItem(p, 'home-mon-4').item.sets, [9, 9]);                                   // nothing else is touched
+  assert.strictEqual(L.findItem(p, 'home-wed-7'), null);                               // and nothing comes back by itself
+  // everything apart from those fields, the other target and the removal is as it was after the swap
+  const expected = clone(before);
+  L.updateItem(expected, 'home-mon-3', { sets: [7, 7], restSec: 45 });
+  L.updateItem(expected, 'home-mon-4', { sets: [9, 9] });
+  L.removeItem(expected, 'home-wed-7');
+  eq(p, expected);
+  // odd input changes nothing
+  eq(L.restoreSwap(p, before, ['nope', 'home-mon-1']), []);                            // unknown slot, a routine item
+  eq(L.restoreSwap(p, null, ['home-mon-3']), []);
+  eq(L.restoreSwap(p, before, null), []);
+  eq(p, expected);
+});
+check('restoreItem: puts a removed exercise back into its day as the day is now', () => {
+  const order = (plans, id) => plans.programmes.home.days.find((d) => d.id === id).items.map((i) => i.slot);
+  const START = ['home-mon-1', 'home-mon-2', 'home-mon-3', 'home-mon-4', 'home-mon-5', 'home-mon-6', 'home-mon-7'];
+  // a. nothing else changed: back in its old place, exactly as it was
+  let p = freshPlans(), before = clone(p);
+  eq(order(p, 'home-mon'), START);
+  L.removeItem(p, 'home-mon-4');
+  assert.strictEqual(L.restoreItem(p, before, 'home-mon-4'), true);
+  eq(p, before);
+  assert.strictEqual(L.restoreItem(p, before, 'home-mon-4'), false);                   // it is there already
+  eq(p, before);
+  // b. the neighbour in front of it went meanwhile: behind the nearest earlier one that is still there
+  p = freshPlans(); before = clone(p);
+  L.removeItem(p, 'home-mon-4');
+  L.removeItem(p, 'home-mon-3');
+  L.updateItem(p, 'home-mon-5', { sets: [9, 9] });
+  assert.strictEqual(L.restoreItem(p, before, 'home-mon-4'), true);
+  eq(order(p, 'home-mon'), ['home-mon-1', 'home-mon-2', 'home-mon-4', 'home-mon-5', 'home-mon-6', 'home-mon-7']);
+  eq(L.findItem(p, 'home-mon-5').item.sets, [9, 9]);
+  eq(L.findItem(p, 'home-mon-4').item, L.findItem(before, 'home-mon-4').item);
+  // c. the day was reordered and gained an exercise meanwhile: it follows its earlier neighbour to where that is now
+  p = freshPlans(); before = clone(p);
+  L.removeItem(p, 'home-mon-4');
+  L.moveItem(p, 'home-mon-3', 2);                                                      // 1 2 5 6 3 7
+  const added = L.addItem(p, 'home', 'home-mon', 'dip', { tag: 'ab12' }).slot;         // 1 2 5 6 3 x1 7
+  assert.strictEqual(L.restoreItem(p, before, 'home-mon-4'), true);
+  eq(order(p, 'home-mon'), ['home-mon-1', 'home-mon-2', 'home-mon-5', 'home-mon-6', 'home-mon-3', 'home-mon-4', added, 'home-mon-7']);
+  // d. nothing in front of it is left: in front of the nearest later neighbour
+  p = freshPlans(); before = clone(p);
+  L.removeItem(p, 'home-mon-2');
+  L.removeItem(p, 'home-mon-1');
+  L.removeItem(p, 'home-mon-3');
+  assert.strictEqual(L.restoreItem(p, before, 'home-mon-2'), true);
+  eq(order(p, 'home-mon'), ['home-mon-2', 'home-mon-4', 'home-mon-5', 'home-mon-6', 'home-mon-7']);
+  // e. none of its old neighbours is left: where a new exercise goes
+  p = freshPlans(); before = clone(p);
+  const mon = p.programmes.home.days.find((d) => d.id === 'home-mon');
+  mon.items.length = 0;
+  const first = L.addItem(p, 'home', 'home-mon', 'dip').slot;
+  assert.strictEqual(L.restoreItem(p, before, 'home-mon-4'), true);
+  eq(order(p, 'home-mon'), [first, 'home-mon-4']);
+  // f. nothing to put back: unknown slot, no copy, or the day itself is gone
+  p = freshPlans(); before = clone(p);
+  const same = clone(p);
+  assert.strictEqual(L.restoreItem(p, before, 'nope'), false);
+  assert.strictEqual(L.restoreItem(p, null, 'home-mon-4'), false);
+  eq(p, same);
+  L.removeItem(p, 'home-mon-4');
+  p.programmes.home.days = p.programmes.home.days.filter((d) => d.id !== 'home-mon');
+  assert.strictEqual(L.restoreItem(p, before, 'home-mon-4'), false);
+  // the copy is not handed out: changing the restored item does not change "before"
+  p = freshPlans(); before = clone(p);
+  L.removeItem(p, 'home-mon-4');
+  L.restoreItem(p, before, 'home-mon-4');
+  L.findItem(p, 'home-mon-4').item.sets[0] = 99;
+  assert.notStrictEqual(L.findItem(before, 'home-mon-4').item.sets[0], 99);
 });
 check('resetProgramme: restores the library copy, only that programme', () => {
   const p = freshPlans();
