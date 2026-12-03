@@ -132,9 +132,9 @@
  *       for a weekly programme the weekday its first session falls on -> CaliLogic.setFirstDay, plans saved),
  *       Appearance (Night / Dawn), Rest timer sound (settings.restSound), Sync with GitHub (status, owner / repo /
  *       branch / token form, Save and test, Sync now, Disconnect), Your data (Export JSON, Import with merge or
- *       replace, Reset the active programme), About. Opening it starts CaliStore.pull() (plans and settings are
- *       saved whole, newest wins: a change made here should build on what the other device saved), and while it is
- *       open the programme, start date and weekday rows follow a store 'change'.
+ *       replace, Reset the active programme), About. Opening it starts CaliStore.pull() (so the rows show what the
+ *       other device saved; plans and settings merge piece by piece, and for one and the same piece the later change
+ *       wins), and while it is open the programme, start date and weekday rows follow a store 'change'.
  *   CaliApp.theme.get() -> 'night' | 'dawn';  CaliApp.theme.set(name)   localStorage 'calilog_theme', applied as
  *       html[data-theme] (Night removes the attribute), updates meta theme-color, emits 'theme'.
  *   Sync indicator: a thin banner at the top of the main column (phones) / a row at the bottom of the rail
@@ -182,7 +182,8 @@
  *         blankSession otherwise; id CaliStore.uid('s'), now Date.now()), saves it and returns it. Throws on an
  *         invalid date.
  *     save(session) -> session   CaliStore.upsert('sessions', session), then, when settings.startedOn is null, sets it
- *         to the earliest live session date and saves settings ("week 1" starts with the first logged session).
+ *         to the earliest live session date and saves settings with { stamp: false } ("week 1" starts with the first
+ *         logged session; a date filled in like this never replaces one that was typed on another device).
  *         Returns the live record.
  *     remove(id) -> restore()   CaliStore.remove('sessions', id); the returned function puts the original record back
  *         (for an Undo toast) through save() and returns it (null when the id was unknown).
@@ -1630,9 +1631,10 @@
         onClose() { if (settingsUi.handle === h) { settingsUi.handle = null; settingsUi.update = null; settingsUi.follow = null; } }
       });
       settingsUi.handle = h;
-      /* The plan and the settings are each saved as one whole object, and the newest copy wins on every device. So
-         look at what the other device saved before anything is changed here: a change then builds on it instead of
-         replacing it. (Nothing happens without sync, offline, or while the GitHub sign-in is refused.) */
+      /* Look at what the other device saved before anything is changed here, so the rows show what is true now. The
+         plan and the settings merge piece by piece (js/store.js), so a change made here cannot undo a different one
+         made there; for one and the same piece the later change wins, and that should be a change made knowingly.
+         (Nothing happens without sync, offline, or while the GitHub sign-in is refused.) */
       try { const st = S(); if (st && typeof st.pull === 'function') Promise.resolve(st.pull()).catch(() => { /* the sync line reports it */ }); } catch (e) { /* no sync */ }
       if (o && o.section) {
         const sec = h.body.querySelector('[data-sec="' + o.section + '"]');
@@ -1875,7 +1877,9 @@
       let first = null;
       /* only a session with something in it starts "week 1": opening a day or an empty ensure does not */
       store.sessions().forEach(s => { if (parts(s.date) && !G().isEmpty(s) && (first === null || s.date < first)) first = s.date; });
-      if (first) { set.startedOn = first; store.save('settings'); }
+      /* Filled in by the app, not typed: { stamp: false } dates it right after the empty value it replaces. It reaches
+         the other device, and a start date somebody typed there wins over it whenever that was (js/store.js, save). */
+      if (first) { set.startedOn = first; store.save('settings', { stamp: false }); }
     }
     return store.get('sessions', session.id) || session;
   }

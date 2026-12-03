@@ -12,6 +12,9 @@
  *             settings { updatedAt:0, startedOn:null, goals:{}, pathLevels:{}, restSound:true, dismissed:{} }.
  *   init() merges these defaults into what was stored, so a field added later appears with its default.
  *   Records are stored as given: fields the store does not know about are kept and synced untouched.
+ *   plans and settings are merged PIECE BY PIECE (see SYNC RULES). The store keeps when each piece last changed; in
+ *   storage, on GitHub and in a backup that sits in the object under "_sync". data.plans / data.settings never
+ *   contain "_sync".
  *   Tombstone: { id, deleted:true, updatedAt } (sessions also keep "date"). Never read data.sessions or
  *   data.custom directly for display: use sessions() / custom() / get(), which skip tombstones.
  *
@@ -32,6 +35,9 @@
  *   calilog_data_<key>   the key's committed JSON         calilog_pending   JSON list of unsynced file names
  *   calilog_gh           { token, owner, repo, branch }    calilog_meta      { lastSyncAt, authExpired }
  *   calilog_corrupt_<key> unreadable text found under calilog_data_<key> at start, kept so it is not lost
+ *   calilog_legacy_<key>, calilog_seen_<key>   (plans, settings) the last copy this device read that a version without
+ *                        this bookkeeping had written: one with no "_sync" at all (legacy) and one that hands on a
+ *                        "_sync" it did not write (seen). Reading rule 2 below compares the next such copy with it.
  *   If storage is missing or throws (private mode, quota) the store carries on in memory and status().lastError
  *   says so; it retries the failed writes on the next save and clears the message when they succeed.
  *
@@ -48,17 +54,22 @@
  *         arrays   a record whose content changed (and whose updatedAt you did not raise yourself) gets
  *                  updatedAt = now; unchanged records are left alone; a record you spliced out by hand is put
  *                  back (use remove()); entries without an id and repeated ids are dropped.
- *         objects  data[key].updatedAt = now, only when the content changed (a no-op save sends nothing).
+ *         objects  each PIECE whose value changed gets the time now (and data[key].updatedAt = now); pieces that did
+ *                  not change keep their time, so a save claims "newer" only for what it changed. A no-op save sends
+ *                  nothing, and neither does a change that is put back before it was sent.
  *       It writes localStorage at once, marks the affected files pending and schedules a push after a quiet
  *       period (hooks.debounceMs, 4000 ms; saves that never pause are still pushed every hooks.maxWaitMs, 30 s).
  *       opts.now === true pushes immediately instead of waiting. Time is always read from hooks.now, and an
  *       updatedAt is always larger than the record's previous one, so edits made within one millisecond still order.
- *       opts.stamp === false (plans / settings only) saves the changed content WITHOUT raising updatedAt, i.e.
- *       without claiming to be newer. USE IT FOR SEEDING DEFAULTS OR LIBRARY UPGRADES (for example filling plans from
- *       CaliLib.PROGRAMMES on first run): any remote copy with a real updatedAt then wins over it. A normal
- *       save('plans') / save('settings') on a device that has not pulled yet claims "newest" and replaces the whole
- *       object on every other device. Limits of stamp:false: if GitHub already has the file, a changed object whose
- *       updatedAt did not rise is not pushed (it only syncs once updatedAt rises); if GitHub lacks the file it is written.
+ *       opts.stamp === false (plans / settings only) saves the changed pieces WITHOUT claiming the time now, and
+ *       without raising updatedAt. USE IT FOR WHAT THE APP FILLS IN BY ITSELF: seeding defaults or library upgrades
+ *       (filling plans from CaliLib.PROGRAMMES on first run), the start date taken from the first logged session.
+ *       Such a piece is dated one millisecond after the value it replaces: it wins over that value, so it reaches
+ *       the other devices, and it loses to any change a person made to that piece since that value was set, on
+ *       whichever device and however long before this fill-in. In a plan or settings object that nobody has changed
+ *       yet (a device that has only its defaults) it keeps time 0: a default, not an edit (see "Defaults" in SYNC
+ *       RULES). A device still on the version before stamps what its app fills in like any other edit.
+ *       A normal save on a device that has not pulled yet still claims "newest" for the pieces it changed.
  *       Every save also reads what another browser tab stored under the same key and merges it first (read-merge-write),
  *       so two open tabs never overwrite each other's records in localStorage; if that brought in anything new a
  *       'change' { source:'remote' } is emitted.
@@ -91,14 +102,20 @@
  *       { ok:false } is returned; connect again with a better token. message is always safe to show.
  *   disconnect()   Forgets the GitHub config (local data untouched, pending list kept for a later connection).
  *   exportAll() -> { app:'CaliLog', version:1, exportedAt: ISO string, data:{ sessions, custom, plans, settings } }
- *       Live records only, deep copies, no token.
+ *       Live records only, deep copies, no token. plans and settings carry their "_sync" (the time of each piece), so
+ *       that merging the backup in later cannot make a value look newer than it is.
  *   importAll(objOrJsonText, { mode:'merge'|'replace' }) -> { ok, message }   Validates the whole file first
  *       (app 'CaliLog', version 1, lists of records with ids and a sane updatedAt, sessions with a valid date, a text
  *       note and items that each have an exerciseId and a sets list, custom with a name, plans with a programmes
  *       object and an active of home or gym, settings an object); anything wrong returns { ok:false, message } and changes nothing. 'merge' (the default) follows
- *       the sync rules below. 'replace' makes the file the truth: file records win and are re-stamped if needed
+ *       the sync rules below; for plans / settings that is piece by piece: a piece the file changed later than this
+ *       device did is taken, a piece only this device has stays, and a piece that already has the file's value keeps
+ *       the time it has here. A backup without "_sync" (made by the version before) has no time per piece: every
+ *       piece it holds counts as changed at the backup's updatedAt. On a device whose plan is nothing but defaults (a
+ *       new device) the plan of a backup is taken as a whole instead, as a copy from GitHub would be.
+ *       'replace' makes the file the truth: file records win and are re-stamped if needed
  *       so the replacement also wins on the user's other devices, live records not in the file become tombstones,
- *       plans / settings in the file replace the local ones. Emits one 'change' { keys, source:'import' } with
+ *       plans / settings in the file replace the local ones as a whole. Emits one 'change' { keys, source:'import' } with
  *       the keys that changed (none if nothing changed), then syncs in the background.
  *   uid(prefix) -> string   prefix + base-36 time + counter + random (collision safe across devices and reloads).
  *   today() -> 'YYYY-MM-DD' (local time, computed on every call)   dateStr(Date) -> 'YYYY-MM-DD'
@@ -108,7 +125,9 @@
  * GITHUB LAYOUT (Contents API, in its own folder so that other apps can share the repository)
  *   data/cali/sessions-<YYYY>.json  one file per calendar year of session.date (a session with no valid date
  *                                   goes to sessions-0000.json), data/cali/custom.json, plans.json, settings.json
- *   Arrays: "[", one JSON record per line separated by ",", "]" (small diffs). Objects: JSON.stringify(obj, null, 1).
+ *   Arrays: "[", one JSON record per line separated by ",", "]" (small diffs). Objects: JSON.stringify(obj, null, 1),
+ *   where obj is the object as the app has it followed by "_sync": { v: 1, u, z, f: { "<path>": "<time>:<hash>" } }
+ *   (u: the updatedAt this "_sync" was written for; z: the floor; f: the pieces. A removed piece is "<time>:").
  *   UTF-8 <-> base64 is done by hand on top of TextEncoder / TextDecoder (no escape / unescape / btoa).
  *   Reads: GET .../contents/<path>?ref=<branch>, headers Authorization Bearer, Accept
  *   application/vnd.github+json, X-GitHub-Api-Version 2022-11-28, cache 'no-store'. 404 = no such file yet. An empty
@@ -119,12 +138,92 @@
  *   Arrays merge by id: the larger updatedAt wins, a tie goes to the local copy. Tombstones are ordinary records,
  *   so a delete beats an older edit and a stale copy can never bring a record back; an edit newer than the delete
  *   wins. Tombstones older than 180 days are dropped (from memory when merging / pushing, from files when written).
- *   Objects (plans, settings): the whole object with the larger updatedAt wins, a tie goes to local. (Two devices
- *   that saved the same object in the same millisecond with different content therefore keep their own versions.)
- *   An updatedAt arriving from GitHub, another tab or a backup is clamped to [0, now + 1 day]; importAll() rejects
- *   values outside that range. Known limit: a device that stays offline for more than 180 days and still holds an
+ *   Objects (plans, settings) merge PIECE BY PIECE, so two devices that change different things never undo each
+ *   other, whichever of them has not pulled yet, was offline, or saved last.
+ *     Pieces. settings: each key, and each entry of goals, pathLevels and dismissed. plans: each key; below
+ *     programmes each key of a programme, each entry of its slotSeq, the order of its days, the weekdays of its days
+ *     (ONE piece, so a week is never half moved), each key of a day, the order of a day's items, and each item by its
+ *     slot (exercise, target and note travel together). Anything not shaped like that is one piece as a whole.
+ *     Each piece has a time (when it last changed) and the hash of its value. Merging takes, per piece, the later
+ *     time. At the very same time a value beats null, null beats "removed", then the larger hash wins: a fixed rule,
+ *     so every device ends on the same value. A removed piece keeps its time for 180 days, so a stale copy cannot bring
+ *     it back. A "floor" time says since when everything that is not listed counts as not there; a device that merges
+ *     a whole copy with a later floor takes that floor.
+ *     An object without any key has no piece, so it does not travel until it has one (a programme of {} stays local).
+ *     The order of a day's items: an item the winning order does not name (added on another device meanwhile) is
+ *     placed where new exercises go, in front of the cool-down routine or else at the end (several: by slot name, as
+ *     text). Adding or removing an item does not count as a change of the order (it keeps its time), whoever did it,
+ *     so it never undoes a reordering made elsewhere. A day the winning order of days does not name is dropped (no
+ *     screen adds or reorders days today).
+ *     Known limits: CaliLogic names added slots <day>-x<n>, so two devices that each add an exercise to the same day
+ *     before syncing use the same slot, and the later one has it. An exercise that was removed on one device and
+ *     comes back through a later edit elsewhere can land where new exercises go instead of in its old place.
+ *     Defaults are not edits. What the app fills in by itself in a plan nobody has changed yet has time 0 (see save,
+ *     opts.stamp). A plan that holds nothing but such defaults (a new device, a browser that lost its storage) is
+ *     never merged into another plan and never written over a file that is there, and it gives way as a whole to a
+ *     whole copy that somebody has worked with. A single default (time 0) is never added to a plan that lacks it,
+ *     and goes when a whole copy lacks it. So a new device cannot bring back an exercise that was removed, however
+ *     long ago, nor put the defaults of its own library into the plan the owner has.
+ *     Known limit, TO BE CLOSED BEFORE CaliLib.PROGRAMMES CHANGES: a new device whose plan was edited before its first
+ *     sync is not "nothing but defaults". Its untouched defaults then meet the owner's untouched defaults piece by
+ *     piece at time 0. With one library everywhere that changes nothing; with two different libraries the larger
+ *     hash wins per piece and a default that only one side has goes, on every device. It cannot happen to a plan that
+ *     has a floor (a plan that was changed under the version before and then taken over has one).
+ *     Reading a copy from outside (GitHub, another tab, this device's storage at start). "_sync".u is the updatedAt
+ *     that "_sync" was written for.
+ *       1. "_sync" describes the copy (u is the copy's updatedAt, every value has its recorded hash, nothing recorded
+ *          is missing): a version that keeps "_sync" wrote it, and every piece has its recorded time.
+ *       Otherwise a version that does not keep "_sync" wrote the copy (the one before this rule: it hands "_sync" on
+ *       as an unknown key and saves its whole object). The copy is that device's whole state at its updatedAt:
+ *       2. when this device remembers the last such copy of the same descent (neither has a "_sync":
+ *          calilog_legacy_<key>; both hand on the same "_sync": calilog_seen_<key>), what differs from the remembered
+ *          copy was changed at the new copy's updatedAt, a value that was put back included. The rest says nothing
+ *          (beyond the times "_sync" records for values that are still as recorded).
+ *       3. with a "_sync" and no such memory: a value that no longer has its recorded hash, is new or is gone was
+ *          changed at the copy's updatedAt; the rest has its recorded time.
+ *       4. without "_sync" and without memory: the object as a whole is what was true at its updatedAt (every piece
+ *          has that time, and it is the floor).
+ *       In 2 and 3 an order of items that only gained or lost items did not change, as long as an item that came
+ *       stands where new items go (3 tells by the recorded hash, for up to two lost items).
+ *     The copy the version before left in this device's storage is taken over at the first start, by rule 4 (or 3),
+ *     which changes nothing that is shown and sends nothing; it is remembered for rule 2, and storage gets the new
+ *     form with the next change or merge. If that copy still held a change that had not been sent (its file is in
+ *     calilog_pending), its pieces are dated at this device's last contact with GitHub instead: what other devices
+ *     changed since then wins piece by piece, and the unsent change wins wherever nobody else touched the same piece.
+ *     (Two limits. "Contact" is also a write of another file, so a change made elsewhere between this device's last
+ *     read and such a write is not protected in that exchange. And when two devices each take the update with
+ *     something unsent, the unsent change of the one whose last contact was earlier can be lost.)
+ *     Settings that were never stored are compared with the defaults (rule 2).
+ *     A backup merged in is read by rule 1, 3 or 4, sets no floor and brings only values that differ; on a device
+ *     whose plan is nothing but defaults its plan is taken as a whole (see importAll).
+ *     updatedAt of the object is kept for versions that only know the whole-object rule: it never goes down, and a
+ *     copy written over GitHub's always has a larger one than the copy it replaces (one more, not "now": a merge is
+ *     not an edit, and an old device that has saved since must keep looking newer, so that it sends its change).
+ *     NEXT TO A DEVICE ON THE VERSION BEFORE (whole object, larger updatedAt wins; an equal one is ignored). This
+ *     version reads its copies by rules 2 to 4, keeps what such a copy lacks, and writes the merged object back; the
+ *     old device takes it and both hold the same. That keeps much more than two old devices did, and not everything.
+ *     What cannot be helped while a device is still on that version:
+ *       - it drops its own change that it has not sent yet when another device saved later (its own rule);
+ *       - when it has not fetched since before this device's last saves on the old version, the pieces in which its
+ *         stale copy differs from the copy this device remembers count as changed by it: they go back to what it
+ *         has, a later change made here to one of those pieces included;
+ *       - what its app fills in by itself (the start date) is stamped like an edit;
+ *       - a backup restored or merged ON it is a whole-object write that may hand on the "_sync" stored in the
+ *         backup, which this version can then read as "nothing changed": import only on devices that have this version;
+ *       - a change made on the old version and still unsent when the device takes the update gives way, where the two
+ *         differ, to a copy that an old device wrote in the meantime;
+ *       - when its clock runs behind (or two saves fall in the very same millisecond) it can ignore the merged object
+ *         and go on showing its own until it saves again; if it fetches a newer copy first, that change is gone;
+ *       - two or more devices still on that version hand on the same "_sync", so their copies cannot be told apart:
+ *         a change one of them sent is undone when another of them, which had not fetched it, saves.
+ *     Not done: the remembered copies are read from storage only at start. A second tab of this version therefore
+ *     does not know a copy that another tab remembered, and next to an old device it can count an earlier change of
+ *     that device as a new one (reloading the tab cures it).
+ *   An updatedAt (or the time of a piece) arriving from GitHub, another tab or a backup is clamped to [0, now + 1 day]; importAll() rejects
+ *   an updatedAt outside that range (the times of pieces inside a backup's "_sync" are clamped, not checked). Known limit: a device that stays offline for more than 180 days and still holds an
  *   old live copy of a record deleted meanwhile will bring it back, because the tombstone was pruned from GitHub.
- *   A file is only written when GitHub's copy lacks something local (compared by updatedAt per id), so two
+ *   A file is only written when GitHub's copy lacks something local (arrays: compared by updatedAt per id; plans /
+ *   settings: by the value of each piece, so copies that hold the same values are in step whatever their times), so two
  *   devices never rewrite each other's files for nothing. A file never seen on this page load is read and merged
  *   before it is written. A session whose date moves to another year is written to the new year's file and
  *   removed from the old one.
@@ -161,6 +260,11 @@
   const TOMBSTONE_MS = 180 * 24 * 60 * 60 * 1000;
   const KEEPALIVE_MAX = 60000;
   const LABEL = { sessions: 'sessions', custom: 'custom exercises', plans: 'programmes', settings: 'settings' };
+  const SYNC = '_sync';             // the key under which a stored plans / settings object keeps the times of its pieces
+  const FORMAT = 1;                 // the layout of that bookkeeping; a copy with another number is read as one without it
+  const ENTRY_MAPS = ['goals', 'pathLevels', 'dismissed'];    // settings keys whose entries are pieces of their own
+  const WEEK = '~week';             // path segment of a programme's weekdays; no escaped key can look like this
+  const NOTHING = '';               // the hash of a piece that is not there (removed)
 
   // The one seam for the clock, timers, network and storage (see the header).
   const hooks = {
@@ -233,6 +337,227 @@
     Object.keys(target).forEach((k) => { if (!own(source, k)) delete target[k]; });
     return assign(target, source);
   }
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  function sameMap(a, b) {
+    if (a.size !== b.size) return false;
+    let same = true;
+    a.forEach((v, k) => { if (same && b.get(k) !== v) same = false; });
+    return same;
+  }
+
+  // ---------- the pieces of plans and settings (see SYNC RULES in the header) ----------
+  // The JSON text of a value with its keys in sorted order, so two copies of one value always give the same text (and
+  // the same hash) however their keys happen to be ordered. Follows JSON.stringify otherwise: undefined for what JSON
+  // cannot hold, null for such an entry of a list, keys without a value left out. "__proto__" keys are left out too.
+  function canon(v) {
+    if (v === null || typeof v !== 'object') return JSON.stringify(v);
+    if (typeof v.toJSON === 'function') return canon(v.toJSON());
+    let s = '';
+    if (Array.isArray(v)) {
+      for (let i = 0; i < v.length; i++) { const e = canon(v[i]); s += (i ? ',' : '') + (e === undefined ? 'null' : e); }
+      return '[' + s + ']';
+    }
+    Object.keys(v).sort().forEach((k) => {
+      const e = k === '__proto__' ? undefined : canon(v[k]);
+      if (e !== undefined) s += (s ? ',' : '') + JSON.stringify(k) + ':' + e;
+    });
+    return '{' + s + '}';
+  }
+  // A short fingerprint of a text (53 bits, base 36; never empty). Not for security: it only has to tell two values of
+  // one piece apart, and to give every device the same answer.
+  function hashOf(text) {
+    let h1 = 0xdeadbeef, h2 = 0x41c6ce57;
+    for (let i = 0; i < text.length; i++) {
+      const c = text.charCodeAt(i);
+      h1 = Math.imul(h1 ^ c, 2654435761);
+      h2 = Math.imul(h2 ^ c, 1597334677);
+    }
+    h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+    h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+    return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
+  }
+  const NULL_HASH = hashOf('null');
+  // A key as one segment of a path ("/" separates segments, so it is written "~1", and "~" is written "~0").
+  const esc = (s) => String(s).replace(/~/g, '~0').replace(/\//g, '~1');
+  const unesc = (s) => s.replace(/~1/g, '/').replace(/~0/g, '~');
+  // The ids of a list of plain objects that each carry their own non-empty text id; null when the list is not like that.
+  function keyed(list, idKey) {
+    if (!Array.isArray(list)) return null;
+    const ids = [], seen = new Set();
+    for (let i = 0; i < list.length; i++) {
+      const id = isObj(list[i]) ? list[i][idKey] : undefined;
+      if (typeof id !== 'string' || !id || id === '__proto__' || seen.has(id)) return null;
+      seen.add(id);
+      ids.push(id);
+    }
+    return ids;
+  }
+  /* The pieces of a plans / settings object: Map path -> value (the values are references into obj, not copies).
+     settings   every key is one piece; the entries of goals, pathLevels and dismissed are pieces of their own.
+     plans      every key is one piece, and below programmes: every key of a programme; every entry of its slotSeq;
+                "days" = the order of its days ({ order: [ids] }); "~week" = the weekday of each day as ONE piece, so a
+                week can never end up half moved; every key of a day; "items" = the order of a day's items; and each
+                item, by its slot, as one piece (exercise, target and note travel together).
+     Whatever is not shaped like that (a programme that is no object, days without ids, twin slots) is one piece as a
+     whole ({ raw: ... } where an order would stand). updatedAt and "__proto__" keys are never pieces. */
+  function flatten(key, obj) {
+    const out = new Map();
+    const put = (path, v) => { if (v !== undefined) out.set(path, v); };
+    const entries = (path, map) => { Object.keys(map).forEach((k) => { if (k !== '__proto__') put(path + '/' + esc(k), map[k]); }); };
+    Object.keys(obj).forEach((k) => {
+      if (k === 'updatedAt' || k === SYNC || k === '__proto__') return;
+      const v = obj[k];
+      if (key === 'settings' && ENTRY_MAPS.indexOf(k) >= 0 && isObj(v)) entries(esc(k), v);
+      else if (key === 'plans' && k === 'programmes' && isObj(v)) {
+        Object.keys(v).forEach((pid) => { if (pid !== '__proto__') flattenProgramme(put, entries, 'programmes/' + esc(pid), v[pid]); });
+      } else put(esc(k), v);
+    });
+    return out;
+  }
+  function flattenProgramme(put, entries, base, prog) {
+    if (!isObj(prog)) { put(base, prog); return; }
+    Object.keys(prog).forEach((k) => {
+      if (k === '__proto__') return;
+      const v = prog[k];
+      if (k === 'slotSeq' && isObj(v)) entries(base + '/slotSeq', v);
+      else if (k === 'days' && v !== undefined) flattenDays(put, base, v);
+      else put(base + '/' + esc(k), v);
+    });
+  }
+  function flattenDays(put, base, days) {
+    const ids = keyed(days, 'id');
+    if (!ids) { put(base + '/days', { raw: days }); return; }
+    put(base + '/days', { order: ids });
+    const week = {};
+    let hasWeek = false;
+    days.forEach((day) => {
+      const dp = base + '/days/' + esc(day.id);
+      Object.keys(day).forEach((k) => {
+        const v = day[k];
+        if (k === 'id' || k === '__proto__' || v === undefined) return;
+        if (k === 'dow') { week[day.id] = v; hasWeek = true; return; }
+        if (k !== 'items') { put(dp + '/' + esc(k), v); return; }
+        const slots = keyed(v, 'slot');
+        put(dp + '/items', slots ? { order: slots } : { raw: v });
+        if (slots) v.forEach((it) => put(dp + '/items/' + esc(it.slot), it));
+      });
+    });
+    if (hasWeek) put(base + '/' + WEEK, week);
+  }
+  // Map path -> canonical JSON text of each piece.
+  function texts(flat) {
+    const out = new Map();
+    flat.forEach((v, path) => { const s = canon(v); if (s !== undefined) out.set(path, s); });
+    return out;
+  }
+  // The object a set of pieces makes up: the reverse of flatten (without updatedAt). Map path -> value.
+  function build(key, vals) {
+    const out = {}, made = new Set(), progs = new Map();
+    const set = (obj, k, v) => { if (k !== '__proto__') obj[k] = v; };
+    const mapOf = (k) => { if (!made.has(k)) { made.add(k); out[k] = {}; } return out[k]; };   // entries win over a whole value
+    Array.from(vals.keys()).sort().forEach((path) => {
+      const s = path.split('/'), v = vals.get(path), top = unesc(s[0]);
+      if (s.length === 1) { if (!made.has(top)) set(out, top, v); return; }
+      if (key === 'settings') { if (s.length === 2 && ENTRY_MAPS.indexOf(top) >= 0) set(mapOf(top), unesc(s[1]), v); return; }
+      if (top !== 'programmes') return;
+      const pid = unesc(s[1]);
+      let g = progs.get(pid);
+      if (!g) progs.set(pid, g = { whole: undefined, isWhole: false, parts: false, keys: {}, seq: null, week: null, days: null, dayKeys: new Map(), marks: new Map(), items: new Map() });
+      if (s.length === 2) { g.whole = v; g.isWhole = true; return; }
+      const sub = s[2];
+      if (s.length === 3) {
+        g.parts = true;
+        if (sub === WEEK) g.week = v; else if (sub === 'days') g.days = v; else set(g.keys, unesc(sub), v);
+      } else if (sub === 'slotSeq' && s.length === 4) {
+        g.parts = true;
+        if (!g.seq) g.seq = {};
+        set(g.seq, unesc(s[3]), v);
+      } else if (sub === 'days' && s.length === 5) {
+        const did = unesc(s[3]);
+        if (s[4] === 'items') g.marks.set(did, v);
+        else { if (!g.dayKeys.has(did)) g.dayKeys.set(did, {}); set(g.dayKeys.get(did), unesc(s[4]), v); }
+      } else if (sub === 'days' && s.length === 6 && s[4] === 'items') {
+        const did = unesc(s[3]);
+        if (!g.items.has(did)) g.items.set(did, new Map());
+        g.items.get(did).set(unesc(s[5]), v);
+      }
+    });
+    progs.forEach((g, pid) => {
+      const all = mapOf('programmes');
+      if (!g.parts) { if (g.isWhole) set(all, pid, g.whole); return; }
+      const prog = g.keys;
+      if (g.seq) prog.slotSeq = g.seq;
+      if (isObj(g.days) && own(g.days, 'raw')) prog.days = g.days.raw;
+      else if (isObj(g.days) && Array.isArray(g.days.order)) prog.days = unique(g.days.order).map((did) => buildDay(g, did));
+      set(all, pid, prog);
+    });
+    return out;
+  }
+  const unique = (list) => { const seen = new Set(); return list.filter((x) => typeof x === 'string' && x !== '__proto__' && !seen.has(x) && !!seen.add(x)); };
+  function buildDay(g, did) {
+    const day = { id: did }, keys = g.dayKeys.get(did), mark = g.marks.get(did);
+    if (isObj(g.week) && own(g.week, did)) day.dow = g.week[did];
+    if (keys) Object.keys(keys).forEach((k) => { day[k] = keys[k]; });
+    if (isObj(mark) && own(mark, 'raw')) day.items = mark.raw;
+    else if (isObj(mark) && Array.isArray(mark.order)) day.items = buildItems(mark.order, g.items.get(did) || new Map());
+    return day;
+  }
+  /* The items of a day: the slots its order names, as far as they are there, in that order. An item the order does
+     not name (the other device added it while this order was being written) goes where a newly added exercise goes:
+     in front of the cool-down routine if the day ends with one, else at the end; several of them in slot order. */
+  function buildItems(order, bySlot) {
+    const out = unique(order).filter((slot) => bySlot.has(slot)).map((slot) => bySlot.get(slot));
+    const named = new Set(order), extra = Array.from(bySlot.keys()).filter((slot) => !named.has(slot)).sort();
+    if (!extra.length) return out;
+    let at = out.length;
+    for (let i = out.length - 1; i >= 0; i--) {
+      const it = out[i];
+      if (isObj(it) && 'routine' in it && (it.routine === 'cooldown' || it.block === 'cooldown')) { at = i; break; }
+    }
+    return out.slice(0, at).concat(extra.map((slot) => bySlot.get(slot)), out.slice(at));
+  }
+  // Is this path the order of a plan day's items?
+  function isItemOrder(key, path) {
+    const s = path.split('/');
+    return key === 'plans' && s.length === 5 && s[0] === 'programmes' && s[2] === 'days' && s[4] === 'items';
+  }
+  // Does the order `after` merely follow from the order `before` and the items that are there now (vals: Map path ->
+  // item)? Then nobody reordered the day: an item was added where new items go, or removed. Both orders as piece texts.
+  function orderFollows(before, after, path, vals) {
+    if (before === undefined) return false;
+    const was = JSON.parse(before).order, is = JSON.parse(after).order, bySlot = new Map();
+    if (!Array.isArray(was) || !Array.isArray(is)) return false;
+    is.forEach((slot) => bySlot.set(slot, vals.get(path + '/' + esc(slot))));
+    return same(buildItems(was, bySlot).map((it) => (isObj(it) ? it.slot : null)), is);
+  }
+  // Does a set of entries hold nothing but defaults: no piece with a time, and no whole copy ever taken over?
+  function onlyDefaults(E, z) {
+    let all = !(z > 0);
+    E.forEach((e) => { if (e.t > 0) all = false; });
+    return all;
+  }
+  /* Make target equal to source, in place. Nested objects and list entries that already hold the right content are
+     kept as they are (the same object, the same order of keys); only what differs is replaced. */
+  function applyInto(target, source) {
+    Object.keys(target).forEach((k) => { if (!own(source, k)) delete target[k]; });
+    Object.keys(source).forEach((k) => { if (k !== '__proto__') target[k] = blend(target[k], source[k]); });
+    return target;
+  }
+  const idOf = (el) => (!isObj(el) ? null : typeof el.slot === 'string' ? 's:' + el.slot : typeof el.id === 'string' ? 'i:' + el.id : null);
+  function blend(old, val) {
+    if (old === undefined) return val;
+    if (old === val || canon(old) === canon(val)) return old;
+    if (isObj(old) && isObj(val)) return applyInto(old, val);
+    if (!Array.isArray(old) || !Array.isArray(val)) return val;
+    const byId = new Map();
+    old.forEach((el) => { const id = idOf(el); if (id !== null && !byId.has(id)) byId.set(id, el); });
+    return val.map((el) => {
+      const id = idOf(el), prev = id === null ? undefined : byId.get(id);
+      if (prev === undefined) return el;
+      byId.delete(id);                              // each old entry is used once at most
+      return blend(prev, el);
+    });
+  }
 
   // ---------- dates ----------
   function dateStr(d) { return pad(d.getFullYear(), 4) + '-' + pad(d.getMonth() + 1, 2) + '-' + pad(d.getDate(), 2); }
@@ -287,7 +612,23 @@
   // accepted or a merge brought in. localStorage and the GitHub files are always written from it.
   const data = { sessions: [], custom: [], plans: defaults('plans'), settings: defaults('settings') };
   const snap = { sessions: new Map(), custom: new Map() };   // id -> { id, json, u, file, del, sort }
-  const osnap = { plans: null, settings: null };             // { json, u }
+  /* plans / settings: { json, u, z, E, vis }
+       json  the committed object as text (what storage and GitHub get, before "_sync" is added)      u  its updatedAt
+       E     Map path -> { t, h }: when each piece last changed and the hash of its value (NOTHING = removed)
+       z     the floor: a piece that has no entry in E counts as "not there since z"
+       vis   Map path -> canonical text of each piece, as the working copy was when it was last committed or merged */
+  const osnap = { plans: null, settings: null };
+  /* Copies this device remembers, to see what a device on the version before really changed (reading rule 2):
+       legacy_<key>  the last copy WITHOUT "_sync" it took over: its own stored copy when this rule first ran, then every
+                     such copy from GitHub or another tab; for settings that were never stored, the defaults
+       seen_<key>    the last copy whose "_sync" no longer described it (an old device had fetched a copy of this
+                     version and then saved)
+     name -> { text, vis (Map path -> canonical text of each piece), base (the updatedAt its "_sync" was written at,
+     -1 without "_sync") }. Stored as calilog_<name>; keptStored[name] is the text storage holds (null: none). */
+  const kept = {}, keptStored = {};
+  // The text of plans / settings in storage as this tab last wrote it or took it in: a save that finds exactly that
+  // text there has nothing to merge from another tab, and does not read it again.
+  const known = { plans: null, settings: null };
   const pending = new Set();        // file names waiting to be pushed
   const dirty = new Map();          // file -> counter, bumped every time the file is marked pending
   const failedWrites = new Set();   // localStorage names whose last write failed
@@ -339,9 +680,9 @@
       sort: key === 'sessions' ? day + '|' + pad(Math.max(0, Math.floor(num(rec.startedAt))), 15) + '|' + rec.id : rec.id
     };
   }
-  function fillDefaults(key) {
-    if (!isObj(data[key])) data[key] = {};
-    const obj = data[key], def = defaults(key);
+  // Give an object the documented keys of its kind: a missing one gets its default, one of the wrong type is replaced.
+  function fixDefaults(key, obj) {
+    const def = defaults(key);
     Object.keys(def).forEach((k) => {
       const d = def[k], v = obj[k];
       if (d === null) { if (v === undefined) obj[k] = null; return; }
@@ -349,7 +690,32 @@
     });
     return obj;
   }
-  function setObjectSnap(key) { osnap[key] = { json: JSON.stringify(data[key]), u: num(data[key].updatedAt) }; }
+  function fillDefaults(key) {
+    if (!isObj(data[key])) data[key] = {};
+    return fixDefaults(key, data[key]);
+  }
+  // An object from outside as this store holds one: its top level copied, defaults filled in, without the bookkeeping.
+  function tidy(key, value) {
+    const obj = assign(defaults(key), value);
+    delete obj[SYNC];
+    fixDefaults(key, obj);
+    obj.updatedAt = sane(obj.updatedAt);
+    return obj;
+  }
+  // Remember the working copy as the committed content (its text, and the text of each piece).
+  function snapContent(key) {
+    const st = osnap[key];
+    st.json = JSON.stringify(data[key]);
+    st.vis = texts(flatten(key, data[key]));
+  }
+  // updatedAt of a committed object changes without its content changing (a merge, or just before a write).
+  function setU(key, u) {
+    const st = osnap[key], obj = JSON.parse(st.json);
+    obj.updatedAt = u;
+    st.u = u;
+    st.json = JSON.stringify(obj);
+    fillDefaults(key).updatedAt = u;
+  }
   function list(key) { if (!Array.isArray(data[key])) data[key] = []; return data[key]; }
 
   // Bring the committed snapshot of an array key up to date with the working copy; returns the files touched.
@@ -377,14 +743,47 @@
     snap[key] = next;
     return touched;
   }
-  // Same for plans / settings; returns true when the content changed. An unchanged object is left alone
-  // (no new updatedAt), so a save that changed nothing can never beat a real edit made on another device.
+  /* Same for plans / settings; returns true when the content changed. Only the pieces that differ from the committed
+     state get a new time, so a save can never claim to be newer for anything it did not change (and a save that
+     changed nothing claims nothing at all). A normal save dates a changed piece now, and later than the piece's last
+     time. A { stamp: false } save dates it one millisecond after the value it replaces: it wins over that value and
+     over nothing else (a piece that never had a real time keeps time 0, which loses to every real change). */
   function commitObject(key, doStamp) {
-    const obj = fillDefaults(key), old = osnap[key];
-    if (JSON.stringify(obj) === old.json) return false;
-    if (doStamp) obj.updatedAt = stamp(old.u);
-    setObjectSnap(key);
+    const obj = fillDefaults(key), st = osnap[key], now = hooks.now();
+    const refs = flatten(key, obj), flat = texts(refs);
+    let changed = false, top = 0, worked = null;
+    // Has a person ever changed anything in this object? (worked out once, when a { stamp: false } save needs it)
+    const isWorked = () => { if (worked === null) worked = !onlyDefaults(st.E, st.z); return worked; };
+    const touch = (path, json) => {
+      const prev = st.E.get(path), base = prev ? prev.t : st.z;
+      // { stamp: false }: right after the value it replaces; in an object nobody has changed yet it stays a default (0)
+      let t = doStamp ? Math.max(now, base + 1) : (base > 0 ? base + 1 : (isWorked() ? 1 : 0));
+      /* The order of a day's items that merely follows from which items are there (one was added where new items go,
+         or one was removed) is not a change of the order: it keeps its time. So adding or removing an exercise can
+         never undo a reordering made on another device, and two devices that each add or remove do not conflict. */
+      if (json !== undefined && isItemOrder(key, path) && orderFollows(st.vis.get(path), json, path, refs)) t = base;
+      if (json === undefined && t <= st.z) st.E.delete(path); else st.E.set(path, { t: t, h: json === undefined ? NOTHING : hashOf(json) });
+      if (t > top) top = t;
+      changed = true;
+    };
+    flat.forEach((json, path) => { if (st.vis.get(path) !== json) touch(path, json); });
+    st.vis.forEach((json, path) => { if (!flat.has(path)) touch(path, undefined); });
+    if (changed && doStamp) st.u = Math.max(stamp(st.u), top);
+    obj.updatedAt = st.u;
+    if (!changed) return false;
+    st.vis = flat;
+    st.json = JSON.stringify(obj);
     return true;
+  }
+  // A plans / settings object as it is written to storage and to GitHub: the committed content, then "_sync".
+  function stored(key) {
+    const st = osnap[key], out = JSON.parse(st.json), f = {};
+    Array.from(st.E.keys()).sort().forEach((path) => {
+      const e = st.E.get(path);
+      if (e.h !== NOTHING || (e.t > st.z && !expired(true, e.t))) f[path] = e.t + ':' + e.h;
+    });
+    out[SYNC] = { v: FORMAT, u: st.u, z: st.z, f: f };     // u: the updatedAt this "_sync" describes (see readObject)
+    return out;
   }
   function persist(key) {
     let text;
@@ -392,9 +791,16 @@
       const parts = [];
       snap[key].forEach((e) => { parts.push(e.json); });
       text = '[' + parts.join(',') + ']';
-    } else text = osnap[key].json;
+    } else {
+      text = JSON.stringify(stored(key));
+      // the remembered copies go to storage with it (the stored object no longer shows what they were from here on)
+      ['legacy_' + key, 'seen_' + key].forEach((name) => {
+        if (kept[name] && kept[name].text !== keptStored[name] && lsSet(name, kept[name].text)) keptStored[name] = kept[name].text;
+      });
+    }
     const ok = lsSet('data_' + key, text);
     if (ok) corrupt.delete(key);
+    if (!isArr(key)) known[key] = ok ? text : null;
     return ok;
   }
   // Read-merge-write: another tab of the app may have stored records this tab has not heard about yet (the 'storage'
@@ -403,9 +809,12 @@
   function mergeStored(key, touched, text) {
     const raw = text !== undefined ? text : lsGet('data_' + key);
     if (typeof raw !== 'string') return false;
+    if (!isArr(key) && raw === known[key]) return false;     // exactly what this tab last wrote or took in: nothing new
     const value = parse(raw);
     if (isArr(key)) return Array.isArray(value) ? mergeRecords(key, value, touched) : false;
-    return isObj(value) ? mergeObject(key, value) : false;
+    if (!isObj(value)) return false;
+    known[key] = raw;
+    return mergeObject(key, value);
   }
   function savePending() { lsSet('pending', JSON.stringify(Array.from(pending))); }
   function saveMeta() { lsSet('meta', JSON.stringify(meta)); }
@@ -413,6 +822,7 @@
     Array.from(failedWrites).forEach((name) => {
       if (name === skip) return;
       if (name.indexOf('data_') === 0 && ALL_KEYS.indexOf(name.slice(5)) >= 0) persist(name.slice(5));
+      else if (kept[name]) { if (lsSet(name, kept[name].text)) keptStored[name] = kept[name].text; }
       else if (name === 'pending') savePending();
       else if (name === 'meta') saveMeta();
       else if (name === 'gh' && gh) lsSet('gh', JSON.stringify(gh));
@@ -468,14 +878,191 @@
     });
     return changed;
   }
-  function mergeObject(key, incoming) {
-    incoming.updatedAt = sane(incoming.updatedAt);
-    if (num(incoming.updatedAt) <= Math.max(osnap[key].u, num(fillDefaults(key).updatedAt))) return false;
-    overwrite(data[key], incoming);
-    fillDefaults(key);
-    setObjectSnap(key);
+  // Does entry a win over entry b for the same piece? The later time; at the same time a value beats null and null
+  // beats "removed"; then the larger hash, so that an exact tie ends the same way on every device.
+  const rank = (h) => (h === NOTHING ? 0 : h === NULL_HASH ? 1 : 2);
+  function beats(a, b) { return a.t !== b.t ? a.t > b.t : rank(a.h) !== rank(b.h) ? rank(a.h) > rank(b.h) : a.h > b.h; }
+  function parseEntry(text) {       // "<time>:<hash>" as written by stored()
+    const m = typeof text === 'string' ? /^(\d+(?:\.\d+)?):([0-9a-z]*)$/.exec(text) : null;
+    return m ? { t: sane(Number(m[1])), h: m[2] } : null;
+  }
+  // Do the pieces that are there have exactly these values (Map path -> hash)?
+  function sameHashes(st, hashes) {
+    let n = 0, same = true;
+    st.E.forEach((e, path) => { if (e.h !== NOTHING) { n++; if (hashes.get(path) !== e.h) same = false; } });
+    return same && n === hashes.size;
+  }
+  function presentHashes(st) {
+    const out = new Map();
+    st.E.forEach((e, path) => { if (e.h !== NOTHING) out.set(path, e.h); });
+    return out;
+  }
+  // The "_sync" of a stored object when it has one this version can read, and the updatedAt that "_sync" was written at.
+  const syncOf = (value) => { const s = value[SYNC]; return isObj(s) && s.v === FORMAT && isObj(s.f) ? s : null; };
+  const baseOf = (value) => { const s = syncOf(value); return s ? sane(s.u) : -1; };
+  // Remember a copy (see "kept"). True when it differs from the one remembered so far.
+  function keep(name, value, vis, base) {
+    const was = kept[name];
+    if (was && was.base === base && sameMap(was.vis, vis)) return false;
+    kept[name] = { text: JSON.stringify(value), vis: vis, base: base };
     return true;
   }
+  /* What a plans / settings object from outside says about each piece (the "Reading" rules in the header).
+     -> { u, z, E (Map path -> { t, h }), vals (Map path -> value), text, hashes (Map path -> hash of each piece it has),
+          base, old (written by a version that does not keep "_sync"), whole (it speaks for every piece: one it does not
+          list is not there; false when it was read in part and says nothing about the rest) } */
+  function readObject(key, value, useKept) {
+    const obj = tidy(key, value), vals = flatten(key, obj), text = texts(vals), sync = syncOf(value), f = sync ? sync.f : null;
+    const inc = { u: obj.updatedAt, z: sync ? sane(sync.z) : 0, E: new Map(), vals: vals, text: text, hashes: new Map(), base: baseOf(value), old: false, whole: true };
+    const rec = (path) => (f && own(f, path) && path !== '__proto__' ? parseEntry(f[path]) : null);
+    const gone = (fn) => { if (f) Object.keys(f).forEach((path) => { if (!inc.hashes.has(path)) { const r = rec(path); if (r) fn(path, r); } }); };
+    text.forEach((json, path) => inc.hashes.set(path, hashOf(json)));
+    // Rule 1. "_sync" describes the copy (it was written at this updatedAt, every value has its recorded hash, nothing
+    // recorded is missing): a version that keeps "_sync" wrote it, and every recorded time holds.
+    let described = !!f && inc.base === inc.u;
+    if (described) inc.hashes.forEach((h, path) => { const r = rec(path); if (!r || r.h !== h) described = false; });
+    if (described) gone((path, r) => { if (r.h !== NOTHING) described = false; });
+    const recorded = () => {        // the times "_sync" records for values that are still as recorded, and its removals
+      inc.hashes.forEach((h, path) => { const r = rec(path); if (r && r.h === h) inc.E.set(path, r); });
+      gone((path, r) => { if (r.h === NOTHING) inc.E.set(path, r); });
+    };
+    if (described) { recorded(); return inc; }
+    /* Otherwise a device on a version that does not keep "_sync" wrote it: the object is that device's whole state
+       at its updatedAt. Which pieces did it change? */
+    inc.old = true;
+    const changed = (path, h) => { const r = rec(path); inc.E.set(path, { t: Math.max(r ? r.t : 0, inc.u), h: h }); };
+    const memo = useKept ? kept[(f ? 'seen_' : 'legacy_') + key] : null;
+    if (memo && memo.base === inc.base) {
+      // Rule 2. This device remembers the last such copy of the same descent (both without "_sync", or both carrying
+      // the same one): what differs from that copy was changed at this copy's updatedAt, a value put back included.
+      // The rest it either still carries unchanged from the copy "_sync" describes, or this device took it in before.
+      inc.whole = false;
+      recorded();
+      text.forEach((json, path) => {
+        const before = memo.vis.get(path);
+        if (before === json || (isItemOrder(key, path) && orderFollows(before, json, path, vals))) return;
+        changed(path, inc.hashes.get(path));
+      });
+      memo.vis.forEach((json, path) => { if (!text.has(path)) inc.E.set(path, { t: inc.u, h: NOTHING }); });
+    } else if (f) {
+      // Rule 3. It carries a "_sync" (of a copy it had fetched before it saved): a value that no longer has its
+      // recorded hash, is new or is gone was changed at this copy's updatedAt. An order of items that only gained or
+      // lost items did not change: the items that came stand where a new item goes, and without them, and with the
+      // ones that went put back (in whichever place; up to two of them), the order still has its recorded hash.
+      const asRecorded = (order, path, hash) => {
+        const is = (slots) => hashOf(canon({ order: slots })) === hash;
+        const were = order.filter((slot) => { const e = rec(path + '/' + esc(slot)); return !!e && e.h !== NOTHING; });
+        if (were.length !== order.length && !orderFollows(JSON.stringify({ order: were }), text.get(path), path, vals)) return false;
+        const went = [];
+        gone((p, e) => { if (e.h !== NOTHING && p.indexOf(path + '/') === 0) went.push(unesc(p.slice(path.length + 1))); });
+        if (went.length > 2) return false;
+        const put = (slots, slot) => slots.map((x, i) => slots.slice(0, i).concat([slot], slots.slice(i))).concat([slots.concat([slot])]);
+        let tries = [were];
+        went.forEach((slot) => { tries = tries.reduce((all, slots) => all.concat(put(slots, slot)), []); });
+        return tries.some(is);
+      };
+      recorded();
+      inc.hashes.forEach((h, path) => {
+        if (inc.E.has(path)) return;
+        const r = rec(path), order = r && isItemOrder(key, path) ? JSON.parse(text.get(path)).order : null;
+        if (Array.isArray(order) && asRecorded(order, path, r.h)) { inc.E.set(path, r); return; }
+        changed(path, h);
+      });
+      gone((path, r) => { if (r.h !== NOTHING) inc.E.set(path, { t: Math.max(r.t, inc.u), h: NOTHING }); });
+    } else {
+      // Rule 4. No "_sync" and nothing to compare with: the object as a whole is what was true at its updatedAt.
+      inc.hashes.forEach((h, path) => inc.E.set(path, { t: inc.u, h: h }));
+      inc.z = inc.u;
+    }
+    return inc;
+  }
+  // Put pieces taken from another copy into the working copy (in place). True when what the app sees changed.
+  function rebuild(key, take) {
+    const st = osnap[key], vals = new Map(), before = st.vis;
+    st.vis.forEach((json, path) => vals.set(path, JSON.parse(json)));
+    take.forEach((v, path) => { if (v === undefined) vals.delete(path); else vals.set(path, v); });
+    // (starting from the defaults keeps every documented key where it is, also one whose last entry just went)
+    applyInto(fillDefaults(key), assign(assign(defaults(key), { updatedAt: st.u }), build(key, vals)));
+    fillDefaults(key);
+    snapContent(key);
+    // E follows what the object now holds: a piece that is no longer part of it (a day that left the list of days) is
+    // forgotten, and a piece whose value was worked out here (an order with a newly placed item) keeps its time
+    st.E.forEach((e, path) => { if (e.h !== NOTHING && !st.vis.has(path)) st.E.delete(path); });
+    st.vis.forEach((json, path) => {
+      const e = st.E.get(path), h = hashOf(json);
+      if (!e || e.h !== h) st.E.set(path, { t: e ? e.t : st.z, h: h });
+    });
+    return !sameMap(before, st.vis);
+  }
+  /* Merge what another copy says into the committed state, piece by piece: for each piece the later change wins.
+     Returns inc with inc.changed = true when the content (what the app sees) changed. */
+  function joinObject(key, inc) {
+    const st = osnap[key], take = new Map();
+    let took = false, noted = false, gaveWay = false;
+    inc.changed = false;
+    if (key === 'plans' && (inc.whole || inc.backup)) {
+      /* Library defaults are not edits. A plan that holds nothing but defaults (a new device, a browser that lost its
+         storage) is never merged into another one; and when a whole copy that somebody has worked with comes in, such
+         a plan gives way to it as a whole. So a new device cannot bring back an exercise that was removed, nor put
+         the defaults of its own library into a plan the owner already has. */
+      if (onlyDefaults(inc.E, inc.z)) { if (inc.keep) persist(key); return inc; }
+      if (inc.whole && onlyDefaults(st.E, st.z)) {
+        st.vis.forEach((json, path) => { if (!inc.hashes.has(path)) take.set(path, undefined); });
+        st.E = new Map();
+        gaveWay = took = true;
+      }
+    }
+    const paths = new Set(st.E.keys());
+    inc.E.forEach((e, path) => paths.add(path));
+    paths.forEach((path) => {
+      const have = st.E.get(path), given = inc.E.get(path);
+      if (!given && !inc.whole) return;             // a copy that was read in part says nothing about the rest
+      const mine = have || { t: st.z, h: NOTHING }, theirs = given || { t: inc.z, h: NOTHING };
+      if (key === 'plans' && !gaveWay) {
+        // the same for a single default (time 0): it is not added to a plan that does not have it, and it goes when
+        // a whole copy does not have it
+        if (!have && theirs.t === 0 && theirs.h !== NOTHING) return;
+        if (!given && mine.t === 0 && mine.h !== NOTHING) { take.set(path, undefined); st.E.delete(path); took = true; return; }
+      }
+      if (!beats(theirs, mine)) return;
+      if (theirs.h !== mine.h) take.set(path, theirs.h === NOTHING ? undefined : inc.vals.get(path));
+      st.E.set(path, { t: theirs.t, h: theirs.h });
+      took = true;
+    });
+    if (inc.whole && inc.z > st.z) { st.z = inc.z; noted = true; }
+    inc.changed = take.size > 0 && rebuild(key, take);
+    st.E.forEach((e, path) => { if (e.h === NOTHING && (e.t <= st.z || expired(true, e.t))) st.E.delete(path); });
+    /* updatedAt: never below the copy that was merged (a backup that brought nothing does not count). When this
+       device took something from that copy and still holds more than it has, updatedAt goes ONE above it: a version
+       that only compares updatedAt then takes the merged object in place of the copy it merged. One, not "now": a
+       merge is not an edit, and a device on such a version that has saved something of its own since (its updatedAt
+       is its clock) keeps looking newer, so it sends its change instead of dropping it. */
+    let u = took || !inc.backup ? Math.max(st.u, inc.u) : st.u;
+    if (took && u <= inc.u && !sameHashes(st, inc.hashes)) u = inc.u + 1;
+    if (u !== st.u) { setU(key, u); noted = true; }
+    if (!inc.changed && (took || noted || inc.keep)) persist(key);   // bookkeeping only: stored, not announced
+    return inc;
+  }
+  // Merge a plans / settings object from GitHub, another tab or (fromBackup) a backup. -> inc, see joinObject.
+  function takeObject(key, incoming, fromBackup) {
+    const inc = readObject(key, incoming, !fromBackup), st = osnap[key];
+    // A device whose plan is nothing but defaults has nothing of its own to keep: the plan in a backup is then taken
+    // as a whole, exactly like a copy from GitHub (joinObject lets the defaults give way to it).
+    const asWhole = fromBackup && key === 'plans' && onlyDefaults(st.E, st.z) && !onlyDefaults(inc.E, inc.z);
+    if (fromBackup && !asWhole) {
+      // "Merge" keeps everything on this device: a backup only brings values. What it does not have stays (it speaks
+      // for no other piece and sets no floor), and a piece that already has the backup's value keeps the time it has here.
+      inc.backup = true;
+      inc.whole = false;
+      inc.z = 0;
+      if (key !== 'plans' || !onlyDefaults(inc.E, 0)) inc.E.forEach((e, path) => { const mine = st.E.get(path); if (mine ? mine.h === e.h : e.h === NOTHING) inc.E.delete(path); });
+    } else if (inc.old) {
+      // a copy from a version that does not keep "_sync" is remembered, to tell what the next one changed (rule 2)
+      inc.keep = keep((inc.base < 0 ? 'legacy_' : 'seen_') + key, incoming, inc.text, inc.base);
+    }
+    return joinObject(key, inc);
+  }
+  function mergeObject(key, incoming, fromBackup) { return takeObject(key, incoming, fromBackup).changed; }
   function tombstoneOf(key, rec, prevU) {
     const t = { id: rec.id, deleted: true, updatedAt: stamp(Math.max(num(prevU), num(rec.updatedAt))) };
     if (key === 'sessions' && rec.date !== undefined) t.date = rec.date;
@@ -509,17 +1096,28 @@
     });
     return changed;
   }
+  // Import with mode 'replace': the file's object becomes the truth as a whole, dated so that it also wins on the
+  // user's other devices (every piece gets that time, and whatever the file does not have counts as removed then).
   function replaceObject(key, incoming) {
-    const bare = (o) => JSON.stringify(assign(assign({}, o), { updatedAt: 0 }));
-    const old = osnap[key];
-    if (bare(assign(defaults(key), incoming)) === bare(JSON.parse(old.json))) return false;
-    const iu = num(incoming.updatedAt);
-    overwrite(fillDefaults(key), incoming);
+    const obj = tidy(key, incoming), st = osnap[key];
+    if (sameMap(texts(flatten(key, obj)), st.vis)) return false;
+    const at = obj.updatedAt > st.u ? obj.updatedAt : stamp(st.u);
+    obj.updatedAt = at;
+    applyInto(fillDefaults(key), obj);
     fillDefaults(key);
-    data[key].updatedAt = iu > old.u ? iu : stamp(old.u);
-    setObjectSnap(key);
+    snapContent(key);
+    st.u = at;
+    st.z = at;
+    st.E = new Map();
+    st.vis.forEach((json, path) => st.E.set(path, { t: at, h: hashOf(json) }));
     return true;
   }
+
+  // Until init() has loaded what is stored, plans and settings are the defaults (so a save before init() cannot throw).
+  ['plans', 'settings'].forEach((key) => {
+    osnap[key] = { json: '', u: 0, z: 0, E: readObject(key, {}, false).E, vis: null };
+    snapContent(key);
+  });
 
   // ---------- loading ----------
   function loadKey(key) {
@@ -549,10 +1147,32 @@
       });
     } else {
       if (!isObj(data[key])) data[key] = {};
-      overwrite(data[key], assign(defaults(key), value || {}));
-      fillDefaults(key);
-      data[key].updatedAt = sane(data[key].updatedAt);
-      setObjectSnap(key);
+      overwrite(data[key], tidy(key, value || {}));
+      ['legacy_' + key, 'seen_' + key].forEach((name) => {      // the copies remembered for reading rule 2
+        const text = lsGet(name), was = typeof text === 'string' ? parse(text) : null;
+        keptStored[name] = typeof text === 'string' ? text : null;
+        kept[name] = isObj(was) ? { text: text, vis: texts(flatten(key, tidy(key, was))), base: baseOf(was) } : null;
+      });
+      // A stored copy with a "_sync" that describes it carries the time of each piece. One stored by the version before
+      // is taken over as it is: every piece gets the time the object was last saved (reading rule 4).
+      const inc = readObject(key, value || {}, false);
+      if (value && inc.old) {
+        keep((inc.base < 0 ? 'legacy_' : 'seen_') + key, value, inc.text, inc.base);     // written to storage with the next save
+        /* If a change made on the version before was still waiting to be sent, the copy is "what this device had when
+           it was last in touch with GitHub, plus that change". Its pieces are then dated at that last contact, not at
+           the change: whatever another device changed since wins, piece by piece, instead of being undone by this
+           device's whole copy; the unsent change itself still wins wherever nobody else touched the same piece. */
+        const last = num(meta.lastSyncAt);
+        if (inc.base < 0 && pending.has(key + '.json') && last > 0 && last + 1 < inc.u) {
+          inc.E.forEach((e) => { e.t = last + 1; });
+          inc.z = last + 1;
+        }
+      }
+      // Settings nobody ever stored are the defaults, on every device: an old device's first copy is compared with them.
+      if (!value && key === 'settings' && !kept.legacy_settings) keep('legacy_settings', defaults(key), texts(flatten(key, tidy(key, {}))), -1);
+      osnap[key] = { json: '', u: data[key].updatedAt, z: inc.z, E: inc.E, vis: null };
+      snapContent(key);
+      known[key] = value ? raw : null;
     }
   }
   function loadConfig() {
@@ -562,13 +1182,13 @@
   }
   function loadAll() {
     corrupt.clear();
-    ALL_KEYS.forEach(loadKey);
     pending.clear();
     dirty.clear();
     const p = parse(lsGet('pending') || '[]');
     if (Array.isArray(p)) p.forEach((f) => { if (typeof f === 'string' && keyOfFile(f)) markPending(f); });
     const m = parse(lsGet('meta') || 'null');
     meta = { lastSyncAt: isObj(m) && num(m.lastSyncAt) ? m.lastSyncAt : null, authExpired: isObj(m) && m.authExpired === true };
+    ALL_KEYS.forEach(loadKey);      // (after the two above: taking a stored copy over looks at what was still unsent)
     loadConfig();
   }
 
@@ -659,8 +1279,14 @@
   function exportAll() {
     return {
       app: 'CaliLog', version: 1, exportedAt: new Date(hooks.now()).toISOString(),
-      data: { sessions: clone(sessions()), custom: clone(custom()), plans: clone(fillDefaults('plans')), settings: clone(fillDefaults('settings')) }
+      data: { sessions: clone(sessions()), custom: clone(custom()), plans: withSync('plans'), settings: withSync('settings') }
     };
+  }
+  // plans / settings as a backup holds them: the object, and "_sync" so that the backup can later be merged in piece by piece
+  function withSync(key) {
+    const out = clone(fillDefaults(key));
+    out[SYNC] = stored(key)[SYNC];
+    return out;
   }
   const MAX_IMPORT_LIST = 200;        // most exercises in one session, and most sets of one exercise, a backup may hold
   // updatedAt, when present, must be a finite number from 0 to one day ahead of now.
@@ -726,7 +1352,7 @@
         let changed;
         if (isArr(key)) changed = replace ? replaceRecords(key, src[key], touched) : mergeRecords(key, src[key], touched);
         else {
-          changed = replace ? replaceObject(key, src[key]) : mergeObject(key, src[key]);
+          changed = replace ? replaceObject(key, src[key]) : mergeObject(key, src[key], true);
           if (changed) touched.add(key + '.json');
         }
         if (changed) keys.push(key);
@@ -834,9 +1460,10 @@
       });
       changed = mergeRecords(key, value, null);
     } else if (value) {
-      index = sane(value.updatedAt);
-      changed = mergeObject(key, value);
-    }
+      const inc = takeObject(key, value, false);
+      index = { u: inc.u, h: inc.hashes };          // what GitHub's copy holds: its updatedAt and the hash of each piece
+      changed = inc.changed;
+    } else index = null;                            // an empty file
     remote.set(file, { sha: sha, index: index });
     return changed ? key : null;
   }
@@ -855,7 +1482,11 @@
   function needsWrite(file) {
     const rem = remote.get(file), key = keyOfFile(file);
     if (!rem) return true;
-    if (!isArr(key)) return rem.sha ? osnap[key].u > rem.index : (osnap[key].u > 0 || pending.has(file));
+    // plans / settings: by the VALUE of each piece, never by a time. Two copies that hold the same values are in step
+    // whatever their bookkeeping says, so taking stored data over, or reading a copy an older version wrote, sends nothing.
+    // A plan that holds nothing but defaults is never written over a plan that is already there (see joinObject).
+    if (!isArr(key) && rem.sha && rem.index && key === 'plans' && onlyDefaults(osnap[key].E, osnap[key].z)) return false;
+    if (!isArr(key)) return rem.sha ? !rem.index || !sameHashes(osnap[key], rem.index.h) : (osnap[key].u > 0 || pending.has(file));
     const idx = rem.index;
     let need = false;
     snap[key].forEach((e, id) => {
@@ -868,7 +1499,7 @@
   }
   function fileBody(file) {
     const key = keyOfFile(file);
-    if (!isArr(key)) return { text: JSON.stringify(JSON.parse(osnap[key].json), null, 1), index: osnap[key].u };
+    if (!isArr(key)) return { text: JSON.stringify(stored(key), null, 1), index: { u: osnap[key].u, h: presentHashes(osnap[key]) } };
     const rows = [], index = new Map();
     snap[key].forEach((e) => { if (e.file === file && !expired(e.del, e.u)) rows.push(e); });
     rows.sort((a, b) => (a.sort < b.sort ? -1 : a.sort > b.sort ? 1 : 0));
@@ -970,7 +1601,10 @@
       }
       if (isArr(key) && prune(key)) persist(key);
       if (!needsWrite(file)) { pending.delete(file); savePending(); return 'ok'; }
-      const seq = dirty.get(file), body = fileBody(file), rem = remote.get(file);
+      const rem = remote.get(file);
+      // A version that only compares updatedAt must see every new copy of plans / settings as newer than the one it replaces.
+      if (!isArr(key) && rem.sha && rem.index && osnap[key].u <= rem.index.u) { setU(key, rem.index.u + 1); persist(key); }
+      const seq = dirty.get(file), body = fileBody(file);
       const payload = { message: 'CaliLog: update ' + file, content: toBase64(body.text), branch: cfg.branch };
       if (rem.sha) payload.sha = rem.sha;
       const keepalive = pageHidden() && payload.content.length < KEEPALIVE_MAX;
